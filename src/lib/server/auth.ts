@@ -1,26 +1,14 @@
 import crypto from 'node:crypto';
 import { cookies } from 'next/headers';
 import { isServerSupabaseEnabled, createServerSupabaseClient } from '@/lib/supabase/server';
+import { hashPassword, verifyPassword } from './password';
+
+export { hashPassword, verifyPassword };
 
 const SESSION_COOKIE_NAME = 'marketly_session';
 
 function getSessionSecret(): string {
   return process.env.MARKETLY_SESSION_SECRET || 'marketly-dev-secret-do-not-use-in-prod';
-}
-
-export function hashPassword(password: string): string {
-  const salt = crypto.randomBytes(16).toString('hex');
-  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
-  return `${salt}:${derived}`;
-}
-
-export function verifyPassword(password: string, storedHash: string): boolean {
-  const [salt, keyHex] = storedHash.split(':');
-  if (!salt || !keyHex) return false;
-  const derived = crypto.scryptSync(password, salt, 64);
-  const keyBuf = Buffer.from(keyHex, 'hex');
-  if (derived.length !== keyBuf.length) return false;
-  return crypto.timingSafeEqual(derived, keyBuf);
 }
 
 export function hashCode(code: string): string {

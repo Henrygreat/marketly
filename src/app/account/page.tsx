@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import {
   Award,
   BadgeCheck,
@@ -31,6 +32,7 @@ import { useAuth } from '@/components/AuthProvider';
 import { VerificationBadges } from '@/components/VerificationBadges';
 
 export default function AccountPage() {
+  const router = useRouter();
   const {
     user,
     loading: authLoading,
@@ -140,6 +142,13 @@ export default function AccountPage() {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Sign-in failed.');
       await refreshSession();
+      const nextParam =
+        typeof window !== 'undefined'
+          ? new URLSearchParams(window.location.search).get('next')
+          : null;
+      if (nextParam && nextParam.startsWith('/') && !nextParam.startsWith('//')) {
+        router.push(nextParam);
+      }
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : 'Sign-in failed.');
     } finally {

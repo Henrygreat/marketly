@@ -58,9 +58,25 @@ A mobile-first Nigerian classifieds marketplace inspired by the buying and selli
    - `NEXT_PUBLIC_APP_URL` = your public domain (e.g. `https://marketly.ng`)
    - `UPLOAD_DIR=/data/uploads`
    - `AUTO_MIGRATE=true`
-   - `SEED_DEMO_DATA=true` (set to `false` once in live production, and keep `MARKETLY_ENABLE_DEMO_ACCOUNTS=false`)
+   - `SEED_DEMO_DATA=false` (never enable demo data in production; keep `MARKETLY_ENABLE_DEMO_ACCOUNTS=false`)
    - Optional: `TERMII_API_KEY`, `RESEND_API_KEY`, `OPENAI_API_KEY`
 5. Deploy — Coolify will build the image, auto-migrate PostgreSQL on startup, and monitor `GET /api/health` (which verifies `SELECT 1` against Postgres).
+
+### One-Time Production Admin Bootstrap
+
+Sign-in for all accounts (including moderators/admins) happens at `/account` (or `/account?next=/admin`), and the Trust & Moderation Dashboard lives at `/admin`.
+
+Because demo seed data is disabled in production (`SEED_DEMO_DATA=false`), run the one-time bootstrap CLI once inside your Coolify container (or against `DATABASE_URL`) using ephemeral `ADMIN_EMAIL` and `ADMIN_PASSWORD` environment variables (password must be at least 12 characters):
+
+```bash
+# From source checkout:
+ADMIN_EMAIL="admin@yourdomain.com" ADMIN_PASSWORD="<strong-password>" npm run admin:bootstrap
+
+# Inside Coolify standalone Docker container:
+ADMIN_EMAIL="admin@yourdomain.com" ADMIN_PASSWORD="<strong-password>" node dist-scripts/bootstrap-admin.cjs
+```
+
+After the first `ADMIN` account is created, Marketly writes a persistent bootstrap lock (`public.system_settings`) and rejects any further bootstrap runs. Unset `ADMIN_PASSWORD` immediately afterward.
 
 ### Option B: Docker Compose Stack
 Use the included `docker-compose.yml` (`postgres:16-alpine` + `web` + `marketly_pg_data` + `marketly_uploads` volumes).

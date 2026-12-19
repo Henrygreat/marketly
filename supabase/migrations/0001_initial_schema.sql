@@ -27,6 +27,7 @@ create table if not exists public.profiles (
   external_verified boolean not null default false,
   external_verified_at timestamptz,
   external_verification_ref text,
+  role text not null default 'USER' check (role in ('USER', 'ADMIN')),
   is_admin boolean not null default false,
   is_suspended boolean not null default false,
   suspension_reason text,
@@ -310,6 +311,12 @@ create table if not exists public.rate_limit_events (
   user_id uuid not null references public.profiles(id) on delete cascade,
   action text not null,
   created_at timestamptz not null default now()
+);
+
+create table if not exists public.system_settings (
+  key text primary key,
+  value text not null,
+  updated_at timestamptz not null default now()
 );
 
 create index if not exists idx_rate_limit_lookup on public.rate_limit_events (user_id, action, created_at desc);

@@ -58,15 +58,21 @@ function ensureDbFile(): LocalDatabase {
     return {
       ...base,
       ...parsed,
-      profiles: (parsed.profiles ?? base.profiles).map((p) => ({
-        ...p,
-        websiteUrl: p.websiteUrl ?? null,
-        instagramHandle: p.instagramHandle ?? null,
-        externalVerified: Boolean(p.externalVerified),
-        externalVerifiedAt: p.externalVerifiedAt ?? null,
-        externalVerificationRef: p.externalVerificationRef ?? null,
-        lastActiveAt: p.lastActiveAt ?? p.createdAt,
-      })),
+      adminBootstrapCompletedAt: parsed.adminBootstrapCompletedAt ?? null,
+      profiles: (parsed.profiles ?? base.profiles).map((p) => {
+        const isAdmin = Boolean(p.isAdmin) || p.role === 'ADMIN';
+        return {
+          ...p,
+          websiteUrl: p.websiteUrl ?? null,
+          instagramHandle: p.instagramHandle ?? null,
+          externalVerified: Boolean(p.externalVerified),
+          externalVerifiedAt: p.externalVerifiedAt ?? null,
+          externalVerificationRef: p.externalVerificationRef ?? null,
+          role: isAdmin ? 'ADMIN' : 'USER',
+          isAdmin,
+          lastActiveAt: p.lastActiveAt ?? p.createdAt,
+        };
+      }),
       listings: (parsed.listings ?? base.listings).map((l) => ({
         ...l,
         minOfferNgn: l.minOfferNgn ?? null,
@@ -332,6 +338,7 @@ export const localStore = {
       externalVerified: false,
       externalVerifiedAt: null,
       externalVerificationRef: null,
+      role: 'USER',
       isAdmin: false,
       isSuspended: false,
       suspensionReason: null,

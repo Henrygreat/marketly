@@ -27,6 +27,7 @@ create table if not exists public.profiles (
   external_verified boolean not null default false,
   external_verified_at timestamptz,
   external_verification_ref text,
+  role text not null default 'USER' check (role in ('USER', 'ADMIN')),
   is_admin boolean not null default false,
   is_suspended boolean not null default false,
   suspension_reason text,
@@ -40,7 +41,17 @@ alter table public.profiles add column if not exists instagram_handle text;
 alter table public.profiles add column if not exists external_verified boolean not null default false;
 alter table public.profiles add column if not exists external_verified_at timestamptz;
 alter table public.profiles add column if not exists external_verification_ref text;
+alter table public.profiles add column if not exists role text not null default 'USER';
+alter table public.profiles drop constraint if exists profiles_role_check;
+alter table public.profiles add constraint profiles_role_check check (role in ('USER', 'ADMIN'));
+update public.profiles set role = 'ADMIN' where is_admin = true and role <> 'ADMIN';
 alter table public.profiles add column if not exists last_active_at timestamptz not null default now();
+
+create table if not exists public.system_settings (
+  key text primary key,
+  value text not null,
+  updated_at timestamptz not null default now()
+);
 
 create index if not exists idx_profiles_phone on public.profiles (phone_e164) where phone_e164 is not null;
 

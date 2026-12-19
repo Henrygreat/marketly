@@ -128,10 +128,10 @@ export default function AdminModerationPage() {
         <h1 className="mt-3 font-display text-xl font-bold text-ink">Moderator Access Only</h1>
         <p className="mt-1 text-sm text-red-700">{error}</p>
         <Link
-          href="/account"
+          href="/account?next=/admin"
           className="mt-4 inline-flex h-10 items-center rounded-xl bg-brand-600 px-5 text-sm font-semibold text-white"
         >
-          Switch Account
+          {user ? 'Switch Account' : 'Sign In as Administrator'}
         </Link>
       </div>
     );

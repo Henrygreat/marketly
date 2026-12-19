@@ -68,7 +68,11 @@ async function runSchemaAndSeed(client: PoolClient, forceSeed = false): Promise<
   const sql = fs.readFileSync(migrationPath, 'utf8');
   await client.query(sql);
 
-  const shouldSeed = forceSeed || process.env.SEED_DEMO_DATA !== 'false';
+  const shouldSeed =
+    forceSeed ||
+    (process.env.NODE_ENV === 'production'
+      ? process.env.SEED_DEMO_DATA === 'true'
+      : process.env.SEED_DEMO_DATA !== 'false');
   if (!shouldSeed) return;
 
   const { rows } = await client.query<{ count: string }>(
@@ -85,9 +89,9 @@ async function runSchemaAndSeed(client: PoolClient, forceSeed = false): Promise<
         business_name, business_slug, business_bio, opening_hours, website_url, instagram_handle,
         state, city, area, avatar_url, phone_verified, email_verified, id_verified,
         external_verified, external_verified_at, external_verification_ref,
-        is_admin, is_suspended, suspension_reason, last_active_at, created_at, updated_at
+        role, is_admin, is_suspended, suspension_reason, last_active_at, created_at, updated_at
       ) values (
-        $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$28
+        $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$29
       ) on conflict (id) do nothing`,
       [
         p.id,
@@ -113,6 +117,7 @@ async function runSchemaAndSeed(client: PoolClient, forceSeed = false): Promise<
         p.externalVerified,
         p.externalVerifiedAt,
         p.externalVerificationRef,
+        p.role,
         p.isAdmin,
         p.isSuspended,
         p.suspensionReason,
@@ -334,7 +339,8 @@ function mapProfile(r: DbRow): Profile {
     externalVerified: Boolean(r.external_verified),
     externalVerifiedAt: r.external_verified_at ? new Date(r.external_verified_at).toISOString() : null,
     externalVerificationRef: r.external_verification_ref ?? null,
-    isAdmin: Boolean(r.is_admin),
+    role: Boolean(r.is_admin) || r.role === 'ADMIN' ? 'ADMIN' : 'USER',
+    isAdmin: Boolean(r.is_admin) || r.role === 'ADMIN',
     isSuspended: Boolean(r.is_suspended),
     suspensionReason: r.suspension_reason,
     lastActiveAt: r.last_active_at ? new Date(r.last_active_at).toISOString() : new Date(r.created_at).toISOString(),
@@ -768,8 +774,8 @@ export const postgresStore = {
     const { rows } = await pool.query(
       `insert into public.profiles (
         id, full_name, email, password_hash, phone_e164, account_type,
-        business_name, business_slug, business_bio, opening_hours, state, city, area
-      ) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) returning *`,
+        business_name, business_slug, business_bio, opening_hours, state, city, area, role, is_admin
+      ) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'USER',false) returning *`,
       [
         id,
         input.fullName.trim(),

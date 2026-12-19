@@ -44,6 +44,8 @@ export interface ListingPhoto {
   order: number;
 }
 
+export type UserRole = 'USER' | 'ADMIN';
+
 export interface Profile {
   id: string;
   fullName: string;
@@ -67,6 +69,7 @@ export interface Profile {
   externalVerified: boolean;
   externalVerifiedAt: string | null;
   externalVerificationRef: string | null;
+  role: UserRole;
   isAdmin: boolean;
   isSuspended: boolean;
   suspensionReason: string | null;

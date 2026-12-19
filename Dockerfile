@@ -14,7 +14,8 @@ ENV NEXT_TELEMETRY_DISABLED=1
 ENV NEXT_STANDALONE=true
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
-RUN npm run build
+RUN npm run build \
+  && npx esbuild scripts/bootstrap-admin.ts --bundle --platform=node --format=cjs --external:pg --outfile=dist-scripts/bootstrap-admin.cjs
 
 # 3. Minimal production runner
 FROM base AS runner
@@ -31,6 +32,7 @@ RUN addgroup --system --gid 1001 nodejs \
 
 COPY --from=builder /app/public ./public
 COPY --from=builder /app/migrations ./migrations
+COPY --from=builder /app/dist-scripts ./dist-scripts
 COPY --from=builder --chown=nextjs:nodejs /app/.next/standalone ./
 COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
 

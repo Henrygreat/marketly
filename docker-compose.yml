@@ -29,7 +29,7 @@ services:
       DATABASE_URL: postgresql://${POSTGRES_USER:-marketly}:${POSTGRES_PASSWORD:-marketly_secret_change_me}@postgres:5432/${POSTGRES_DB:-marketly}
       DATABASE_SSL: ${DATABASE_SSL:-false}
       AUTO_MIGRATE: ${AUTO_MIGRATE:-true}
-      SEED_DEMO_DATA: ${SEED_DEMO_DATA:-true}
+      SEED_DEMO_DATA: ${SEED_DEMO_DATA:-false}
       MARKETLY_SESSION_SECRET: ${MARKETLY_SESSION_SECRET:-replace-with-32-char-random-secret}
       MARKETLY_ENABLE_DEMO_ACCOUNTS: ${MARKETLY_ENABLE_DEMO_ACCOUNTS:-false}
       NEXT_PUBLIC_APP_URL: ${NEXT_PUBLIC_APP_URL:-http://localhost:3000}

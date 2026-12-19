@@ -6,8 +6,11 @@ import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { POST as externalVerifyPost } from '@/app/api/verification/external/route';
 import { normalizeNigerianPhone, formatNigerianPhoneDisplay } from '@/lib/nigeria';
 import { detectChatScamRisk } from '@/lib/scam-guard';
+import { bootstrapAdminInLocalStore, validateBootstrapEnv } from '@/lib/server/admin-bootstrap';
+import { verifyPassword } from '@/lib/server/password';
 import { listingMatchesSavedSearch } from '@/lib/server/matching';
 import { RateLimitError } from '@/lib/server/rate-limit';
+import { createInitialSeedDatabase, type LocalDatabase } from '@/lib/server/seed-data';
 import { AppError, localStore } from '@/lib/server/store';
 import { applySponsoredSlotCap } from '@/lib/server/trust-rules';
 import type { Listing, SavedSearch } from '@/lib/types';
@@ -471,5 +474,59 @@ describe('Marketplace Permissions, Offers, Alerts & Moderation', () => {
       'p3',
       'org2',
     ]);
+  });
+
+  it('bootstraps the first ADMIN securely using env vars, hashes password, and disables subsequent runs', () => {
+    // Rejects missing or weak credentials
+    expect(() => validateBootstrapEnv({ ADMIN_EMAIL: 'ops@marketly.ng' })).toThrow(AppError);
+    expect(() =>
+      validateBootstrapEnv({ ADMIN_EMAIL: 'ops@marketly.ng', ADMIN_PASSWORD: 'short' })
+    ).toThrow(AppError);
+    expect(() =>
+      validateBootstrapEnv({ ADMIN_EMAIL: 'ops@marketly.ng', ADMIN_PASSWORD: 'Marketly123!' })
+    ).toThrow(AppError);
+
+    const testSecret = `ProdAdmin-${crypto.randomBytes(12).toString('hex')}`;
+    const validInput = validateBootstrapEnv({
+      ADMIN_EMAIL: 'Ops.Admin@Marketly.ng',
+      ADMIN_PASSWORD: testSecret,
+    });
+    expect(validInput.email).toBe('ops.admin@marketly.ng');
+
+    const freshDb: LocalDatabase = {
+      ...createInitialSeedDatabase(),
+      adminBootstrapCompletedAt: null,
+      profiles: [],
+    };
+
+    const result = bootstrapAdminInLocalStore(freshDb, validInput);
+    expect(result.role).toBe('ADMIN');
+    expect(result.isAdmin).toBe(true);
+    expect(result.email).toBe('ops.admin@marketly.ng');
+    expect(freshDb.adminBootstrapCompletedAt).toBeTruthy();
+
+    const createdProfile = freshDb.profiles[0];
+    expect(createdProfile.passwordHash).not.toBe(testSecret);
+    expect(verifyPassword(testSecret, createdProfile.passwordHash)).toBe(true);
+    expect(createdProfile.role).toBe('ADMIN');
+    expect(createdProfile.isAdmin).toBe(true);
+
+    // Persisting to local store allows logging in as the bootstrapped admin
+    fs.mkdirSync(path.dirname(DB_FILE), { recursive: true });
+    fs.writeFileSync(DB_FILE, JSON.stringify(freshDb, null, 2), 'utf8');
+    const loggedIn = localStore.loginWithCredentials('ops.admin@marketly.ng', testSecret);
+    expect(loggedIn.isAdmin).toBe(true);
+    expect(loggedIn.role).toBe('ADMIN');
+
+    // Second bootstrap attempt is permanently disabled
+    const secondInput = validateBootstrapEnv({
+      ADMIN_EMAIL: 'second.admin@marketly.ng',
+      ADMIN_PASSWORD: `Second-${crypto.randomBytes(12).toString('hex')}`,
+    });
+    expect(() => bootstrapAdminInLocalStore(freshDb, secondInput)).toThrow(AppError);
+
+    // Even if the first admin were deleted, the persistent bootstrap lock prevents re-bootstrapping
+    freshDb.profiles = [];
+    expect(() => bootstrapAdminInLocalStore(freshDb, secondInput)).toThrow(AppError);
   });
 });

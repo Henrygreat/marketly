@@ -9,7 +9,7 @@ set search_path = public
 as $$
   select exists (
     select 1 from public.profiles
-    where id = auth.uid() and is_admin = true and is_suspended = false
+    where id = auth.uid() and (is_admin = true or role = 'ADMIN') and is_suspended = false
   );
 $$;
 
@@ -42,6 +42,7 @@ alter table public.moderation_audit_logs enable row level security;
 alter table public.buyer_requests enable row level security;
 alter table public.buyer_request_responses enable row level security;
 alter table public.rate_limit_events enable row level security;
+alter table public.system_settings enable row level security;
 
 -- PROFILES: public read for active marketplace trust info (sensitive phone/email masked at app/API layer unless verified/shared)
 create policy "Public can view non-suspended profiles"

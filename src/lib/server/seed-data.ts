@@ -39,6 +39,7 @@ export interface RateLimitEvent {
 }
 
 export interface LocalDatabase {
+  adminBootstrapCompletedAt?: string | null;
   profiles: StoredProfile[];
   verificationChallenges: VerificationChallengeRecord[];
   listings: Listing[];
@@ -91,6 +92,7 @@ export function createInitialSeedDatabase(): LocalDatabase {
       externalVerified: true,
       externalVerifiedAt: daysAgo(30),
       externalVerificationRef: 'EXT-PARTNER-001',
+      role: 'USER',
       isAdmin: false,
       isSuspended: false,
       suspensionReason: null,
@@ -121,6 +123,7 @@ export function createInitialSeedDatabase(): LocalDatabase {
       externalVerified: false,
       externalVerifiedAt: null,
       externalVerificationRef: null,
+      role: 'USER',
       isAdmin: false,
       isSuspended: false,
       suspensionReason: null,
@@ -152,6 +155,7 @@ export function createInitialSeedDatabase(): LocalDatabase {
       externalVerified: false,
       externalVerifiedAt: null,
       externalVerificationRef: null,
+      role: 'USER',
       isAdmin: false,
       isSuspended: false,
       suspensionReason: null,
@@ -182,6 +186,7 @@ export function createInitialSeedDatabase(): LocalDatabase {
       externalVerified: false,
       externalVerifiedAt: null,
       externalVerificationRef: null,
+      role: 'USER',
       isAdmin: false,
       isSuspended: false,
       suspensionReason: null,
@@ -212,6 +217,7 @@ export function createInitialSeedDatabase(): LocalDatabase {
       externalVerified: true,
       externalVerifiedAt: daysAgo(180),
       externalVerificationRef: 'EXT-STAFF-001',
+      role: 'ADMIN',
       isAdmin: true,
       isSuspended: false,
       suspensionReason: null,
@@ -603,6 +609,7 @@ export function createInitialSeedDatabase(): LocalDatabase {
   ];
 
   return {
+    adminBootstrapCompletedAt: null,
     profiles,
     verificationChallenges: [],
     listings,
