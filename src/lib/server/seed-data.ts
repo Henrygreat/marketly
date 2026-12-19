@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import type {
   BuyerRequest,
   BuyerRequestResponse,
@@ -14,10 +15,11 @@ import type {
   SavedSearch,
   SellerReview,
 } from '@/lib/types';
-import { hashPassword } from './auth';
+import { hashPassword } from './password';
 
 export interface StoredProfile extends Profile {
   passwordHash: string;
+  tokenVersion?: number;
 }
 
 export interface VerificationChallengeRecord {
@@ -40,6 +42,7 @@ export interface RateLimitEvent {
 
 export interface LocalDatabase {
   adminBootstrapCompletedAt?: string | null;
+  sessionEpoch?: string | null;
   profiles: StoredProfile[];
   verificationChallenges: VerificationChallengeRecord[];
   listings: Listing[];
@@ -60,12 +63,15 @@ export interface LocalDatabase {
   rateLimitEvents: RateLimitEvent[];
 }
 
-export function createInitialSeedDatabase(): LocalDatabase {
+export function createInitialSeedDatabase(options?: { demoPassword?: string }): LocalDatabase {
   const now = Date.now();
   const hoursAgo = (h: number) => new Date(now - h * 3600_000).toISOString();
   const daysAgo = (d: number) => new Date(now - d * 86_400_000).toISOString();
 
-  const demoPasswordHash = hashPassword('Marketly123!');
+  // Never embed a static shared password; generate random per-seed hashes unless caller injects a test-only value.
+  const demoPasswordHash = hashPassword(
+    options?.demoPassword || crypto.randomBytes(24).toString('hex')
+  );
 
   const profiles: StoredProfile[] = [
     {
@@ -193,37 +199,7 @@ export function createInitialSeedDatabase(): LocalDatabase {
       lastActiveAt: hoursAgo(6),
       createdAt: daysAgo(95),
       passwordHash: demoPasswordHash,
-    },
-    {
-      id: 'user-kemi-admin',
-      fullName: 'Kemi Adeola (Moderator)',
-      email: 'admin@marketly.ng',
-      phoneE164: '+2348050001122',
-      phonePublic: false,
-      accountType: 'individual',
-      businessName: null,
-      businessSlug: null,
-      businessBio: null,
-      openingHours: null,
-      websiteUrl: null,
-      instagramHandle: null,
-      state: 'Lagos',
-      city: 'Victoria Island',
-      area: 'Adeola Odeku',
-      avatarUrl: null,
-      phoneVerified: true,
-      emailVerified: true,
-      idVerified: true,
-      externalVerified: true,
-      externalVerifiedAt: daysAgo(180),
-      externalVerificationRef: 'EXT-STAFF-001',
-      role: 'ADMIN',
-      isAdmin: true,
-      isSuspended: false,
-      suspensionReason: null,
-      lastActiveAt: hoursAgo(1),
-      createdAt: daysAgo(600),
-      passwordHash: demoPasswordHash,
+      tokenVersion: 1,
     },
   ];
 

@@ -29,6 +29,16 @@ export interface BootstrapAdminResult {
 
 const emailSchema = z.string().trim().toLowerCase().email('ADMIN_EMAIL must be a valid email address.');
 
+const COMPROMISED_PASSWORD_SHA256 = new Set([
+  // SHA-256 of known leaked repository demo password — never store plaintext literals here
+  'bec44dcb30f9fc14ab95d81721b72d4f84bd8116e68cac57a738c29e1efa7a31',
+]);
+
+function isCompromisedPassword(password: string): boolean {
+  const digest = crypto.createHash('sha256').update(password).digest('hex');
+  return COMPROMISED_PASSWORD_SHA256.has(digest);
+}
+
 export function validateBootstrapEnv(
   env: Record<string, string | undefined> = process.env
 ): BootstrapAdminInput {
@@ -52,8 +62,14 @@ export function validateBootstrapEnv(
   if (rawPassword.trim().length < 12) {
     throw new AppError('ADMIN_PASSWORD must contain at least 12 non-whitespace characters.', 400);
   }
-  if (rawPassword === 'Marketly123!') {
-    throw new AppError('ADMIN_PASSWORD must not reuse the demo password.', 400);
+  if (isCompromisedPassword(rawPassword)) {
+    throw new AppError('ADMIN_PASSWORD must not reuse a compromised or demo password.', 400);
+  }
+  if (emailParsed.data === 'admin@marketly.ng') {
+    throw new AppError(
+      'ADMIN_EMAIL must not reuse the compromised demo admin@marketly.ng address.',
+      400
+    );
   }
 
   const fullName = env.ADMIN_NAME?.trim() || 'Marketly Administrator';

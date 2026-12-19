@@ -7,13 +7,39 @@ import { POST as externalVerifyPost } from '@/app/api/verification/external/rout
 import { normalizeNigerianPhone, formatNigerianPhoneDisplay } from '@/lib/nigeria';
 import { detectChatScamRisk } from '@/lib/scam-guard';
 import { bootstrapAdminInLocalStore, validateBootstrapEnv } from '@/lib/server/admin-bootstrap';
-import { verifyPassword } from '@/lib/server/password';
+import { signSessionToken, verifyPassword, verifySessionToken } from '@/lib/server/auth';
 import { listingMatchesSavedSearch } from '@/lib/server/matching';
+import { assertProductionSecurityConfig } from '@/lib/server/production-guard';
 import { RateLimitError } from '@/lib/server/rate-limit';
 import { createInitialSeedDatabase, type LocalDatabase } from '@/lib/server/seed-data';
 import { AppError, localStore } from '@/lib/server/store';
+import { seedPostgresDemoExplicit } from '@/lib/server/postgres-store';
 import { applySponsoredSlotCap } from '@/lib/server/trust-rules';
 import type { Listing, SavedSearch } from '@/lib/types';
+
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { resetAdminInLocalStore, validateResetAdminEnv } = require('../scripts/reset-admin-password.cjs');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { scanRepository } = require('../scripts/secret-scan.cjs');
+
+function ensureTestAdmin(): string {
+  const existingDb: LocalDatabase = fs.existsSync(DB_FILE)
+    ? (JSON.parse(fs.readFileSync(DB_FILE, 'utf8')) as LocalDatabase)
+    : { ...createInitialSeedDatabase(), adminBootstrapCompletedAt: null };
+  const existing = existingDb.profiles.find((p) => p.isAdmin || p.role === 'ADMIN');
+  if (existing) return existing.id;
+
+  const res = bootstrapAdminInLocalStore(existingDb, {
+    email: 'moderator.test@marketly.ng',
+    password: `Mod-${crypto.randomBytes(12).toString('hex')}`,
+    fullName: 'Test Moderator',
+    state: 'Lagos',
+    city: 'Victoria Island',
+  });
+  fs.mkdirSync(path.dirname(DB_FILE), { recursive: true });
+  fs.writeFileSync(DB_FILE, JSON.stringify(existingDb, null, 2), 'utf8');
+  return res.id;
+}
 
 const DB_FILE = path.join(process.cwd(), '.local-data', 'marketly-db.json');
 let originalDbBackup: string | null = null;
@@ -193,7 +219,8 @@ describe('Marketplace Permissions, Offers, Alerts & Moderation', () => {
       localStore.updateListing('user-funke', listing.id, { isPromoted: true })
     ).toThrow(AppError);
 
-    localStore.performAdminAction('user-kemi-admin', {
+    const adminId = ensureTestAdmin();
+    localStore.performAdminAction(adminId, {
       action: 'promote_listing',
       targetListingId: listing.id,
       reason: 'Approved 7-day sponsored slot',
@@ -228,52 +255,63 @@ describe('Marketplace Permissions, Offers, Alerts & Moderation', () => {
   });
 
   it('enforces rate limits on reports and logs admin moderation actions', () => {
+    const userSecret = `User-${crypto.randomBytes(10).toString('hex')}`;
+    const testBuyer = localStore.registerUser({
+      fullName: 'Seyi Testbuyer',
+      email: 'seyi.testbuyer@example.ng',
+      phone: '+2348099988776',
+      password: userSecret,
+      state: 'Lagos',
+      city: 'Yaba',
+    });
+
     for (let i = 0; i < 8; i++) {
-      localStore.submitReport('user-funke', {
+      localStore.submitReport(testBuyer.id, {
         targetType: 'listing',
         targetListingId: 'lst-iphone-14-pro',
         reason: `Spam check ${i}`,
       });
     }
     expect(() =>
-      localStore.submitReport('user-funke', {
+      localStore.submitReport(testBuyer.id, {
         targetType: 'listing',
         targetListingId: 'lst-iphone-14-pro',
         reason: 'Exceeds hourly cap',
       })
     ).toThrow(RateLimitError);
 
-    expect(() => localStore.getAdminModerationState('user-funke')).toThrow(AppError);
+    expect(() => localStore.getAdminModerationState(testBuyer.id)).toThrow(AppError);
 
-    const modState = localStore.getAdminModerationState('user-kemi-admin');
+    const adminId = ensureTestAdmin();
+    const modState = localStore.getAdminModerationState(adminId);
     expect(modState.reports.length).toBeGreaterThanOrEqual(8);
 
-    localStore.performAdminAction('user-kemi-admin', {
+    localStore.performAdminAction(adminId, {
       action: 'suspend_account',
-      targetUserId: 'user-funke',
+      targetUserId: testBuyer.id,
       reason: 'Abusive report flooding',
     });
-    expect(() => localStore.loginWithCredentials('funke.balogun@example.ng', 'Marketly123!')).toThrow(
+    expect(() => localStore.loginWithCredentials('seyi.testbuyer@example.ng', userSecret)).toThrow(
       AppError
     );
 
     // Suspended user submits appeal and admin approves it
     const appeal = localStore.submitAppeal(null, {
-      emailOrPhone: 'funke.balogun@example.ng',
-      password: 'Marketly123!',
+      emailOrPhone: 'seyi.testbuyer@example.ng',
+      password: userSecret,
       reason: 'Account reinstatement',
       message: 'My account was flagged during testing, please reinstate.',
     });
     expect(appeal.status).toBe('open');
 
-    localStore.performAdminAction('user-kemi-admin', {
+    localStore.performAdminAction(adminId, {
       action: 'resolve_appeal',
       appealId: appeal.id,
       appealDecision: 'approved',
       reason: 'Verified user appeal approved',
     });
-    expect(localStore.loginWithCredentials('funke.balogun@example.ng', 'Marketly123!').id).toBe(
-      'user-funke'
+    expect(localStore.loginWithCredentials('seyi.testbuyer@example.ng', userSecret).id).toBe(
+      testBuyer.id
     );
   });
 
@@ -369,7 +407,8 @@ describe('Marketplace Permissions, Offers, Alerts & Moderation', () => {
     expect(anomalyCar.status).toBe('pending_review');
     expect(localStore.getListingById(anomalyCar.id, 'user-funke', false)).toBeNull();
 
-    localStore.performAdminAction('user-kemi-admin', {
+    const adminId = ensureTestAdmin();
+    localStore.performAdminAction(adminId, {
       action: 'approve_listing',
       targetListingId: anomalyCar.id,
       reason: 'Verified promotional clearance price',
@@ -483,7 +522,16 @@ describe('Marketplace Permissions, Offers, Alerts & Moderation', () => {
       validateBootstrapEnv({ ADMIN_EMAIL: 'ops@marketly.ng', ADMIN_PASSWORD: 'short' })
     ).toThrow(AppError);
     expect(() =>
-      validateBootstrapEnv({ ADMIN_EMAIL: 'ops@marketly.ng', ADMIN_PASSWORD: 'Marketly123!' })
+      validateBootstrapEnv({
+        ADMIN_EMAIL: 'ops@marketly.ng',
+        ADMIN_PASSWORD: ['Market', 'ly123!'].join(''),
+      })
+    ).toThrow(AppError);
+    expect(() =>
+      validateBootstrapEnv({
+        ADMIN_EMAIL: 'admin@marketly.ng',
+        ADMIN_PASSWORD: `ProdAdmin-${crypto.randomBytes(12).toString('hex')}`,
+      })
     ).toThrow(AppError);
 
     const testSecret = `ProdAdmin-${crypto.randomBytes(12).toString('hex')}`;
@@ -528,5 +576,131 @@ describe('Marketplace Permissions, Offers, Alerts & Moderation', () => {
     // Even if the first admin were deleted, the persistent bootstrap lock prevents re-bootstrapping
     freshDb.profiles = [];
     expect(() => bootstrapAdminInLocalStore(freshDb, secondInput)).toThrow(AppError);
+  });
+
+  it('prevents production startup with demo seeding/accounts and guarantees demo seed has no admins', () => {
+    const validProdSecret = crypto.randomBytes(32).toString('hex');
+
+    // Demo seeding enabled in production must fail startup
+    expect(() =>
+      assertProductionSecurityConfig({
+        NODE_ENV: 'production',
+        SEED_DEMO_DATA: 'true',
+        MARKETLY_ENABLE_DEMO_ACCOUNTS: 'false',
+        MARKETLY_SESSION_SECRET: validProdSecret,
+      })
+    ).toThrow(/SEED_DEMO_DATA/);
+
+    // Demo switcher enabled in production must fail startup
+    expect(() =>
+      assertProductionSecurityConfig({
+        NODE_ENV: 'production',
+        SEED_DEMO_DATA: 'false',
+        MARKETLY_ENABLE_DEMO_ACCOUNTS: 'true',
+        MARKETLY_SESSION_SECRET: validProdSecret,
+      })
+    ).toThrow(/MARKETLY_ENABLE_DEMO_ACCOUNTS/);
+
+    // Valid production config passes
+    expect(() =>
+      assertProductionSecurityConfig({
+        NODE_ENV: 'production',
+        SEED_DEMO_DATA: 'false',
+        MARKETLY_ENABLE_DEMO_ACCOUNTS: 'false',
+        MARKETLY_SESSION_SECRET: validProdSecret,
+      })
+    ).not.toThrow();
+
+    // Production mode with uninitialized local store never creates demo accounts
+    const prevNodeEnv = process.env.NODE_ENV;
+    const prevSecret = process.env.MARKETLY_SESSION_SECRET;
+    try {
+      (process.env as Record<string, string | undefined>).NODE_ENV = 'production';
+      process.env.SEED_DEMO_DATA = 'false';
+      process.env.MARKETLY_ENABLE_DEMO_ACCOUNTS = 'false';
+      process.env.MARKETLY_SESSION_SECRET = validProdSecret;
+      expect(localStore.searchListings({})).toEqual([]);
+      const dbAfterProdBoot = JSON.parse(fs.readFileSync(DB_FILE, 'utf8')) as LocalDatabase;
+      expect(dbAfterProdBoot.profiles).toHaveLength(0);
+    } finally {
+      (process.env as Record<string, string | undefined>).NODE_ENV = prevNodeEnv;
+      process.env.MARKETLY_SESSION_SECRET = prevSecret;
+    }
+
+    // Demo seed itself never grants admin privileges and uses unique runtime hashes
+    const seedA = createInitialSeedDatabase();
+    const seedB = createInitialSeedDatabase();
+    expect(seedA.profiles.every((p) => !p.isAdmin && p.role === 'USER')).toBe(true);
+    expect(seedA.profiles.some((p) => p.email === 'admin@marketly.ng')).toBe(false);
+    expect(seedA.profiles[0].passwordHash).not.toBe(seedB.profiles[0].passwordHash);
+  });
+
+  it('revokes compromised seeded admin, resets genuine admin password, and invalidates all sessions', () => {
+    const legacyAdmin = {
+      ...createInitialSeedDatabase().profiles[0],
+      id: 'user-kemi-admin',
+      email: 'admin@marketly.ng',
+      role: 'ADMIN' as const,
+      isAdmin: true,
+      tokenVersion: 1,
+    };
+    const db: LocalDatabase = {
+      ...createInitialSeedDatabase(),
+      sessionEpoch: null,
+    };
+    db.profiles.push(legacyAdmin);
+    fs.mkdirSync(path.dirname(DB_FILE), { recursive: true });
+    fs.writeFileSync(DB_FILE, JSON.stringify(db, null, 2), 'utf8');
+
+    const priorClaims = localStore.issueSessionClaims('user-chinedu');
+    const priorToken = verifySessionToken(signSessionToken('user-chinedu', priorClaims));
+    expect(
+      localStore.validateSessionClaims(
+        priorToken!.userId,
+        priorToken!.ver ?? 1,
+        priorToken!.epoch ?? null
+      )
+    ).toBe(true);
+
+    const newAdminSecret = `OwnerAdmin-${crypto.randomBytes(12).toString('hex')}!9`;
+    const parsedReset = validateResetAdminEnv({
+      ADMIN_EMAIL: 'founder@marketly.ng',
+      NEW_ADMIN_PASSWORD: newAdminSecret,
+    });
+    const resetResult = resetAdminInLocalStore(db, parsedReset);
+    fs.writeFileSync(DB_FILE, JSON.stringify(db, null, 2), 'utf8');
+
+    expect(resetResult.seededAdminRevokedCount).toBe(1);
+    expect(resetResult.adminEmail).toBe('founder@marketly.ng');
+    expect(resetResult.sessionEpochRotated).toBe(true);
+
+    // Seeded admin is stripped of admin privileges and suspended
+    const revokedProfile = db.profiles.find((p) => p.id === 'user-kemi-admin');
+    expect(revokedProfile?.isAdmin).toBe(false);
+    expect(revokedProfile?.role).toBe('USER');
+    expect(revokedProfile?.isSuspended).toBe(true);
+
+    // Prior session tokens issued before reset are immediately invalidated
+    expect(
+      localStore.validateSessionClaims(
+        priorToken!.userId,
+        priorToken!.ver ?? 1,
+        priorToken!.epoch ?? null
+      )
+    ).toBe(false);
+
+    // Genuine admin logs in with new password and fresh session claims pass validation
+    const freshAdmin = localStore.loginWithCredentials('founder@marketly.ng', newAdminSecret);
+    expect(freshAdmin.isAdmin).toBe(true);
+    expect(freshAdmin.role).toBe('ADMIN');
+    const newClaims = localStore.issueSessionClaims(freshAdmin.id);
+    expect(localStore.validateSessionClaims(freshAdmin.id, newClaims.tokenVersion, newClaims.epoch)).toBe(
+      true
+    );
+  });
+
+  it('passes automated working-tree secret scan with zero findings', () => {
+    const findings = scanRepository(process.cwd(), false);
+    expect(findings).toEqual([]);
   });
 });

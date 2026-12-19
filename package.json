@@ -12,7 +12,9 @@
     "test:watch": "vitest",
     "db:migrate": "tsx scripts/db-migrate.ts",
     "db:seed": "tsx scripts/db-seed.ts",
-    "admin:bootstrap": "tsx scripts/bootstrap-admin.ts"
+    "admin:bootstrap": "tsx scripts/bootstrap-admin.ts",
+    "admin:reset-password": "node scripts/reset-admin-password.cjs",
+    "security:secret-scan": "node scripts/secret-scan.cjs"
   },
   "dependencies": {
     "@supabase/ssr": "^0.5.2",

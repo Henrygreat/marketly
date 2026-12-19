@@ -5,7 +5,7 @@ services:
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-marketly}
       POSTGRES_USER: ${POSTGRES_USER:-marketly}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-marketly_secret_change_me}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
     volumes:
       - marketly_pg_data:/var/lib/postgresql/data
     healthcheck:
@@ -26,12 +26,12 @@ services:
       - '${PORT:-3000}:3000'
     environment:
       NODE_ENV: production
-      DATABASE_URL: postgresql://${POSTGRES_USER:-marketly}:${POSTGRES_PASSWORD:-marketly_secret_change_me}@postgres:5432/${POSTGRES_DB:-marketly}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-marketly}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/${POSTGRES_DB:-marketly}
       DATABASE_SSL: ${DATABASE_SSL:-false}
       AUTO_MIGRATE: ${AUTO_MIGRATE:-true}
-      SEED_DEMO_DATA: ${SEED_DEMO_DATA:-false}
-      MARKETLY_SESSION_SECRET: ${MARKETLY_SESSION_SECRET:-replace-with-32-char-random-secret}
-      MARKETLY_ENABLE_DEMO_ACCOUNTS: ${MARKETLY_ENABLE_DEMO_ACCOUNTS:-false}
+      SEED_DEMO_DATA: "false"
+      MARKETLY_SESSION_SECRET: ${MARKETLY_SESSION_SECRET:?MARKETLY_SESSION_SECRET must be set to at least 32 random chars}
+      MARKETLY_ENABLE_DEMO_ACCOUNTS: "false"
       NEXT_PUBLIC_APP_URL: ${NEXT_PUBLIC_APP_URL:-http://localhost:3000}
       UPLOAD_DIR: /data/uploads
       TERMII_API_KEY: ${TERMII_API_KEY:-}

@@ -25,7 +25,8 @@ import type {
 } from '@/lib/types';
 import { formatNaira } from '@/lib/format';
 import { normalizeNigerianPhone } from '@/lib/nigeria';
-import { hashCode, hashPassword, verifyPassword } from './auth';
+import { hashCode, hashPassword, verifyPassword } from './password';
+import { assertProductionSecurityConfig } from './production-guard';
 import { AppError } from './errors';
 import { listingMatchesSavedSearch, matchesAttributeFilters } from './matching';
 import { deliverVerificationCode } from './notifications';
@@ -42,23 +43,53 @@ export { AppError };
 const DATA_DIR = path.join(process.cwd(), '.local-data');
 const DB_FILE = path.join(DATA_DIR, 'marketly-db.json');
 
+function createEmptyDatabase(): LocalDatabase {
+  return {
+    adminBootstrapCompletedAt: null,
+    sessionEpoch: null,
+    profiles: [],
+    verificationChallenges: [],
+    listings: [],
+    savedListings: [],
+    savedSearches: [],
+    alerts: [],
+    conversations: [],
+    messages: [],
+    offers: [],
+    sellerReviews: [],
+    callbackRequests: [],
+    blocks: [],
+    reports: [],
+    appeals: [],
+    moderationAuditLogs: [],
+    buyerRequests: [],
+    buyerRequestResponses: [],
+    rateLimitEvents: [],
+  };
+}
+
 function ensureDbFile(): LocalDatabase {
+  assertProductionSecurityConfig();
   if (!fs.existsSync(DATA_DIR)) {
     fs.mkdirSync(DATA_DIR, { recursive: true });
   }
+  const emptyFallback = () =>
+    process.env.NODE_ENV === 'production' ? createEmptyDatabase() : createInitialSeedDatabase();
+
   if (!fs.existsSync(DB_FILE)) {
-    const seed = createInitialSeedDatabase();
+    const seed = emptyFallback();
     fs.writeFileSync(DB_FILE, JSON.stringify(seed, null, 2), 'utf8');
     return seed;
   }
   try {
     const raw = fs.readFileSync(DB_FILE, 'utf8');
     const parsed = JSON.parse(raw) as Partial<LocalDatabase>;
-    const base = createInitialSeedDatabase();
+    const base = emptyFallback();
     return {
       ...base,
       ...parsed,
       adminBootstrapCompletedAt: parsed.adminBootstrapCompletedAt ?? null,
+      sessionEpoch: parsed.sessionEpoch ?? null,
       profiles: (parsed.profiles ?? base.profiles).map((p) => {
         const isAdmin = Boolean(p.isAdmin) || p.role === 'ADMIN';
         return {
@@ -70,6 +101,7 @@ function ensureDbFile(): LocalDatabase {
           externalVerificationRef: p.externalVerificationRef ?? null,
           role: isAdmin ? 'ADMIN' : 'USER',
           isAdmin,
+          tokenVersion: Number(p.tokenVersion ?? 1),
           lastActiveAt: p.lastActiveAt ?? p.createdAt,
         };
       }),
@@ -83,7 +115,7 @@ function ensureDbFile(): LocalDatabase {
       appeals: parsed.appeals ?? [],
     } as LocalDatabase;
   } catch {
-    const seed = createInitialSeedDatabase();
+    const seed = emptyFallback();
     fs.writeFileSync(DB_FILE, JSON.stringify(seed, null, 2), 'utf8');
     return seed;
   }
@@ -345,6 +377,7 @@ export const localStore = {
       lastActiveAt: new Date().toISOString(),
       createdAt: new Date().toISOString(),
       passwordHash: hashPassword(input.password),
+      tokenVersion: 1,
     };
 
     db.profiles.push(newProfile);
@@ -373,6 +406,25 @@ export const localStore = {
     user.lastActiveAt = new Date().toISOString();
     saveDb(db);
     return stripPrivateProfile(user);
+  },
+
+  issueSessionClaims(userId: string): { tokenVersion: number; epoch: string | null } {
+    const db = ensureDbFile();
+    const user = db.profiles.find((p) => p.id === userId);
+    return {
+      tokenVersion: Number(user?.tokenVersion ?? 1),
+      epoch: db.sessionEpoch ?? null,
+    };
+  },
+
+  validateSessionClaims(userId: string, ver: number, epoch: string | null): boolean {
+    const db = ensureDbFile();
+    if ((db.sessionEpoch ?? null) !== (epoch ?? null)) {
+      return false;
+    }
+    const user = db.profiles.find((p) => p.id === userId);
+    if (!user || user.isSuspended) return false;
+    return Number(user.tokenVersion ?? 1) === Number(ver ?? 1);
   },
 
   getProfile(userId: string): Profile | null {

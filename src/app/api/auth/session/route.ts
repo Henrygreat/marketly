@@ -7,6 +7,7 @@ import {
 } from '@/lib/server/auth';
 import { AppError } from '@/lib/server/errors';
 import { handleApiError } from '@/lib/server/http';
+import { assertProductionSecurityConfig } from '@/lib/server/production-guard';
 import { getStore, isPostgresEnabled } from '@/lib/server/repository';
 import { isServerSupabaseEnabled, createServerSupabaseClient } from '@/lib/supabase/server';
 
@@ -44,6 +45,7 @@ const authActionSchema = z.discriminatedUnion('mode', [
 
 export async function GET() {
   try {
+    assertProductionSecurityConfig();
     const store = getStore();
     const userId = await getCurrentUserId();
     const user = userId ? await store.getProfile(userId) : null;
@@ -53,8 +55,7 @@ export async function GET() {
     const conversations = user ? await store.listUserConversations(user.id) : [];
 
     const allowDemoSwitcher =
-      !isServerSupabaseEnabled() &&
-      (process.env.NODE_ENV !== 'production' || process.env.MARKETLY_ENABLE_DEMO_ACCOUNTS === 'true');
+      !isServerSupabaseEnabled() && process.env.NODE_ENV !== 'production';
 
     const backend = isServerSupabaseEnabled()
       ? 'supabase'
@@ -76,6 +77,7 @@ export async function GET() {
 
 export async function POST(req: NextRequest) {
   try {
+    assertProductionSecurityConfig();
     const body = await req.json();
     const parsed = authActionSchema.parse(body);
     const store = getStore();
@@ -115,18 +117,18 @@ export async function POST(req: NextRequest) {
 
     if (parsed.mode === 'register') {
       const profile = await store.registerUser(parsed);
-      setLocalSessionCookie(profile.id);
+      setLocalSessionCookie(profile.id, await store.issueSessionClaims(profile.id));
       return NextResponse.json({ user: profile }, { status: 201 });
     }
 
     if (parsed.mode === 'login') {
       const profile = await store.loginWithCredentials(parsed.emailOrPhone, parsed.password);
-      setLocalSessionCookie(profile.id);
+      setLocalSessionCookie(profile.id, await store.issueSessionClaims(profile.id));
       return NextResponse.json({ user: profile });
     }
 
-    // demo_switch (sandbox / dev helper)
-    if (process.env.NODE_ENV === 'production' && process.env.MARKETLY_ENABLE_DEMO_ACCOUNTS !== 'true') {
+    // demo_switch (strictly disabled in production)
+    if (process.env.NODE_ENV === 'production') {
       throw new AppError('Demo account switcher is disabled in production.', 403);
     }
     const profile = await store.getProfile(parsed.userId);
@@ -137,7 +139,7 @@ export async function POST(req: NextRequest) {
         403
       );
     }
-    setLocalSessionCookie(profile.id);
+    setLocalSessionCookie(profile.id, await store.issueSessionClaims(profile.id));
     return NextResponse.json({ user: profile });
   } catch (err) {
     return handleApiError(err);

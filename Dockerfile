@@ -33,6 +33,7 @@ RUN addgroup --system --gid 1001 nodejs \
 COPY --from=builder /app/public ./public
 COPY --from=builder /app/migrations ./migrations
 COPY --from=builder /app/dist-scripts ./dist-scripts
+COPY --from=builder /app/scripts/reset-admin-password.cjs ./scripts/reset-admin-password.cjs
 COPY --from=builder --chown=nextjs:nodejs /app/.next/standalone ./
 COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
 

@@ -78,6 +78,17 @@ ADMIN_EMAIL="admin@yourdomain.com" ADMIN_PASSWORD="<strong-password>" node dist-
 
 After the first `ADMIN` account is created, Marketly writes a persistent bootstrap lock (`public.system_settings`) and rejects any further bootstrap runs. Unset `ADMIN_PASSWORD` immediately afterward.
 
+### Production Admin Password Reset & Compromised Account Containment
+
+To revoke any legacy `admin@marketly.ng` access, replace or rotate your administrator credentials, and immediately invalidate all existing user/admin sessions globally:
+
+```bash
+# Inside Coolify standalone Docker container (or repo checkout):
+ADMIN_EMAIL="your-real-admin@yourdomain.com" NEW_ADMIN_PASSWORD="<strong-unique-password>" node scripts/reset-admin-password.cjs
+```
+
+Then rotate `MARKETLY_SESSION_SECRET` (and `MARKETLY_VERIFICATION_WEBHOOK_SECRET` if exposed) in Coolify environment variables and redeploy.
+
 ### Option B: Docker Compose Stack
 Use the included `docker-compose.yml` (`postgres:16-alpine` + `web` + `marketly_pg_data` + `marketly_uploads` volumes).
 
@@ -87,5 +98,6 @@ Use the included `docker-compose.yml` (`postgres:16-alpine` + `web` + `marketly_
 npm run typecheck
 npm run lint
 npm test
+npm run security:secret-scan
 npm run build
 ```

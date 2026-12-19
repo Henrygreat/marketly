@@ -31,6 +31,7 @@ create table if not exists public.profiles (
   is_admin boolean not null default false,
   is_suspended boolean not null default false,
   suspension_reason text,
+  token_version integer not null default 1,
   last_active_at timestamptz not null default now(),
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
@@ -45,6 +46,7 @@ alter table public.profiles add column if not exists role text not null default 
 alter table public.profiles drop constraint if exists profiles_role_check;
 alter table public.profiles add constraint profiles_role_check check (role in ('USER', 'ADMIN'));
 update public.profiles set role = 'ADMIN' where is_admin = true and role <> 'ADMIN';
+alter table public.profiles add column if not exists token_version integer not null default 1;
 alter table public.profiles add column if not exists last_active_at timestamptz not null default now();
 
 create table if not exists public.system_settings (

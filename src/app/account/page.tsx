@@ -528,8 +528,7 @@ export default function AccountPage() {
               Quick Demo Accounts (Sandbox)
             </h2>
             <p className="mt-1 text-xs text-ink-muted">
-              Switch between fictional Nigerian sellers, buyers, and moderator to test multi-user
-              negotiations. Password for manual login: <code className="font-bold">Marketly123!</code>
+              Switch between local sandbox buyer and seller accounts for development testing.
             </p>
             <div className="mt-4 space-y-2.5">
               {demoAccounts.map((acc) => (

@@ -7,7 +7,7 @@
 --   2. Amina Bello (Individual seller in Wuse, Abuja - verified phone & email)
 --   3. Tunde Adeyemi (Autos dealer in Lekki, Lagos - verified phone & email & ID)
 --   4. Funke Balogun (Buyer & occasional seller in Yaba, Lagos - verified phone)
---   5. Marketly Trust Team (Admin account)
+-- Note: Do not seed administrator accounts via demo SQL scripts.
 
 -- Enable realtime on messages and offers for live chat updates
 do $$

@@ -27,7 +27,8 @@ import type {
 } from '@/lib/types';
 import { formatNaira } from '@/lib/format';
 import { normalizeNigerianPhone } from '@/lib/nigeria';
-import { hashCode, hashPassword, verifyPassword } from './auth';
+import { hashCode, hashPassword, verifyPassword } from './password';
+import { assertProductionSecurityConfig } from './production-guard';
 import { AppError } from './errors';
 import { listingMatchesSavedSearch, matchesAttributeFilters } from './matching';
 import { deliverVerificationCode } from './notifications';
@@ -63,26 +64,32 @@ function getPool(): Pool {
   return poolInstance;
 }
 
-async function runSchemaAndSeed(client: PoolClient, forceSeed = false): Promise<void> {
+async function runSchemaMigrationsOnly(client: PoolClient): Promise<void> {
   const migrationPath = path.join(process.cwd(), 'migrations', 'postgres', '001_initial.sql');
   const sql = fs.readFileSync(migrationPath, 'utf8');
   await client.query(sql);
+}
 
-  const shouldSeed =
-    forceSeed ||
-    (process.env.NODE_ENV === 'production'
-      ? process.env.SEED_DEMO_DATA === 'true'
-      : process.env.SEED_DEMO_DATA !== 'false');
-  if (!shouldSeed) return;
+async function runDemoSeedOnly(
+  client: PoolClient,
+  options: { allowProductionEmergency?: boolean; demoPassword?: string } = {}
+): Promise<void> {
+  if (process.env.NODE_ENV === 'production' && !options.allowProductionEmergency) {
+    throw new AppError(
+      'SECURITY ERROR: Demo seeding is disabled when NODE_ENV=production.',
+      403
+    );
+  }
 
-  const { rows } = await client.query<{ count: string }>(
-    'select count(*)::text as count from public.profiles'
-  );
-  if (Number(rows[0]?.count ?? '0') > 0 && !forceSeed) return;
+  const seed = createInitialSeedDatabase({ demoPassword: options.demoPassword });
+  // Defense-in-depth: demo accounts must never possess administrator privileges
+  const nonAdminProfiles = seed.profiles.map((p) => ({
+    ...p,
+    role: 'USER' as const,
+    isAdmin: false,
+  }));
 
-  const seed = createInitialSeedDatabase();
-
-  for (const p of seed.profiles) {
+  for (const p of nonAdminProfiles) {
     await client.query(
       `insert into public.profiles (
         id, full_name, email, password_hash, phone_e164, phone_public, account_type,
@@ -285,12 +292,13 @@ async function runSchemaAndSeed(client: PoolClient, forceSeed = false): Promise<
 }
 
 export async function ensurePostgresReady(): Promise<Pool> {
+  assertProductionSecurityConfig();
   const pool = getPool();
   if (!initPromise && process.env.AUTO_MIGRATE !== 'false') {
     initPromise = (async () => {
       const client = await pool.connect();
       try {
-        await runSchemaAndSeed(client, false);
+        await runSchemaMigrationsOnly(client);
       } finally {
         client.release();
       }
@@ -303,11 +311,31 @@ export async function ensurePostgresReady(): Promise<Pool> {
   return pool;
 }
 
-export async function migratePostgresExplicit(seedDemo: boolean): Promise<void> {
+export async function migratePostgresSchemaExplicit(): Promise<void> {
+  assertProductionSecurityConfig();
   const pool = getPool();
   const client = await pool.connect();
   try {
-    await runSchemaAndSeed(client, seedDemo);
+    await runSchemaMigrationsOnly(client);
+  } finally {
+    client.release();
+  }
+}
+
+export async function seedPostgresDemoExplicit(
+  options: { allowProductionEmergency?: boolean; demoPassword?: string } = {}
+): Promise<void> {
+  if (process.env.NODE_ENV === 'production' && !options.allowProductionEmergency) {
+    throw new AppError(
+      'Refusing to seed demonstration accounts in production without explicit emergency override.',
+      403
+    );
+  }
+  const pool = getPool();
+  const client = await pool.connect();
+  try {
+    await runSchemaMigrationsOnly(client);
+    await runDemoSeedOnly(client, options);
   } finally {
     client.release();
   }
@@ -820,6 +848,46 @@ export const postgresStore = {
       profile.id,
     ]);
     return profile;
+  },
+
+  async issueSessionClaims(userId: string): Promise<{ tokenVersion: number; epoch: string | null }> {
+    const pool = await ensurePostgresReady();
+    const [userRes, epochRes] = await Promise.all([
+      pool.query<{ token_version: number }>('select token_version from public.profiles where id = $1', [
+        userId,
+      ]),
+      pool.query<{ value: string }>(
+        "select value from public.system_settings where key = 'session_epoch' limit 1"
+      ),
+    ]);
+    return {
+      tokenVersion: Number(userRes.rows[0]?.token_version ?? 1),
+      epoch: epochRes.rows[0]?.value ?? null,
+    };
+  },
+
+  async validateSessionClaims(
+    userId: string,
+    ver: number,
+    epoch: string | null
+  ): Promise<boolean> {
+    const pool = await ensurePostgresReady();
+    const [userRes, epochRes] = await Promise.all([
+      pool.query<{ token_version: number; is_suspended: boolean }>(
+        'select token_version, is_suspended from public.profiles where id = $1 limit 1',
+        [userId]
+      ),
+      pool.query<{ value: string }>(
+        "select value from public.system_settings where key = 'session_epoch' limit 1"
+      ),
+    ]);
+    const currentEpoch = epochRes.rows[0]?.value ?? null;
+    if (currentEpoch !== (epoch ?? null)) {
+      return false;
+    }
+    const row = userRes.rows[0];
+    if (!row || row.is_suspended) return false;
+    return Number(row.token_version ?? 1) === Number(ver ?? 1);
   },
 
   async getProfile(userId: string): Promise<Profile | null> {
