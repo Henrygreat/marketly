@@ -2,9 +2,23 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
-import { ShieldAlert, ShieldCheck, Trash2, UserX } from 'lucide-react';
-import { formatRelativeTime } from '@/lib/format';
-import type { ModerationAuditLog, ModerationReport } from '@/lib/types';
+import {
+  Award,
+  CheckCircle2,
+  Scale,
+  ShieldAlert,
+  ShieldCheck,
+  Sparkles,
+  Trash2,
+  UserX,
+} from 'lucide-react';
+import { formatNaira, formatRelativeTime } from '@/lib/format';
+import type {
+  Listing,
+  ModerationAppeal,
+  ModerationAuditLog,
+  ModerationReport,
+} from '@/lib/types';
 import { useAuth } from '@/components/AuthProvider';
 
 type HydratedReport = ModerationReport & {
@@ -14,6 +28,10 @@ type HydratedReport = ModerationReport & {
   targetUserSuspended: boolean;
 };
 
+type HydratedPendingListing = Listing & {
+  sellerName: string;
+};
+
 type HydratedAudit = ModerationAuditLog & {
   actorName: string;
 };
@@ -21,16 +39,20 @@ type HydratedAudit = ModerationAuditLog & {
 export default function AdminModerationPage() {
   const { user, loading: authLoading } = useAuth();
   const [reports, setReports] = useState<HydratedReport[]>([]);
+  const [pendingListings, setPendingListings] = useState<HydratedPendingListing[]>([]);
+  const [appeals, setAppeals] = useState<ModerationAppeal[]>([]);
   const [auditLogs, setAuditLogs] = useState<HydratedAudit[]>([]);
   const [stats, setStats] = useState({
     openReports: 0,
+    pendingReviews: 0,
+    openAppeals: 0,
     totalListings: 0,
     removedListings: 0,
     suspendedAccounts: 0,
   });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [reasonNote, setReasonNote] = useState('Confirmed policy violation during review.');
+  const [reasonNote, setReasonNote] = useState('Confirmed policy review.');
 
   const loadModeration = useCallback(async () => {
     setLoading(true);
@@ -39,6 +61,8 @@ export default function AdminModerationPage() {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Moderator access required.');
       setReports(data.reports ?? []);
+      setPendingListings(data.pendingListings ?? []);
+      setAppeals(data.appeals ?? []);
       setAuditLogs(data.auditLogs ?? []);
       setStats(data.stats);
       setError(null);
@@ -57,11 +81,19 @@ export default function AdminModerationPage() {
     action:
       | 'remove_listing'
       | 'restore_listing'
+      | 'approve_listing'
       | 'suspend_account'
       | 'unsuspend_account'
       | 'resolve_report'
-      | 'dismiss_report';
+      | 'dismiss_report'
+      | 'promote_listing'
+      | 'unpromote_listing'
+      | 'external_verify'
+      | 'external_revoke'
+      | 'resolve_appeal';
     reportId?: string | null;
+    appealId?: string | null;
+    appealDecision?: 'approved' | 'rejected';
     targetListingId?: string | null;
     targetUserId?: string | null;
   }) {
@@ -79,6 +111,8 @@ export default function AdminModerationPage() {
       return;
     }
     setReports(data.reports ?? []);
+    setPendingListings(data.pendingListings ?? []);
+    setAppeals(data.appeals ?? []);
     setAuditLogs(data.auditLogs ?? []);
     setStats(data.stats);
   }
@@ -105,22 +139,28 @@ export default function AdminModerationPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="font-display text-2xl font-bold text-ink sm:text-3xl">
-            Trust &amp; Moderation Dashboard
-          </h1>
-          <p className="text-sm text-ink-muted">
-            Review reports, remove unsafe listings, suspend accounts, and inspect the audit trail.
-          </p>
-        </div>
+      <div>
+        <h1 className="font-display text-2xl font-bold text-ink sm:text-3xl">
+          Trust &amp; Moderation Dashboard
+        </h1>
+        <p className="text-sm text-ink-muted">
+          Review flagged listings, price anomalies, reports, appeals, and the audit trail.
+        </p>
       </div>
 
       {/* Stats */}
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
         <div className="rounded-2xl border border-surface-border bg-white p-4 shadow-card">
           <p className="text-xs font-medium text-ink-muted">Open Reports</p>
           <p className="mt-1 text-2xl font-extrabold text-accent-600">{stats.openReports}</p>
+        </div>
+        <div className="rounded-2xl border border-surface-border bg-white p-4 shadow-card">
+          <p className="text-xs font-medium text-ink-muted">Pending Price Checks</p>
+          <p className="mt-1 text-2xl font-extrabold text-accent-600">{stats.pendingReviews}</p>
+        </div>
+        <div className="rounded-2xl border border-surface-border bg-white p-4 shadow-card">
+          <p className="text-xs font-medium text-ink-muted">Open Appeals</p>
+          <p className="mt-1 text-2xl font-extrabold text-brand-700">{stats.openAppeals}</p>
         </div>
         <div className="rounded-2xl border border-surface-border bg-white p-4 shadow-card">
           <p className="text-xs font-medium text-ink-muted">Total Listings</p>
@@ -148,6 +188,126 @@ export default function AdminModerationPage() {
           className="h-10 w-full rounded-xl border border-surface-border bg-surface px-3 text-sm"
         />
       </div>
+
+      {/* Pending Anomaly Queue */}
+      <section className="space-y-3 rounded-3xl border border-surface-border bg-white p-5 shadow-card">
+        <h2 className="font-display text-lg font-bold text-ink">
+          Pending Review Queue ({pendingListings.length})
+        </h2>
+        {pendingListings.length === 0 ? (
+          <p className="rounded-2xl bg-surface p-4 text-center text-xs text-ink-muted">
+            No listings held for price or quality review.
+          </p>
+        ) : (
+          <div className="space-y-2.5">
+            {pendingListings.map((item) => (
+              <div
+                key={item.id}
+                className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-accent-200 bg-accent-50/40 p-4 text-xs"
+              >
+                <div>
+                  <p className="text-sm font-bold text-ink">
+                    {item.title} — {formatNaira(item.priceNgn)}
+                  </p>
+                  <p className="text-ink-muted">
+                    Seller: {item.sellerName} • {item.city}, {item.state}
+                  </p>
+                  {item.moderationNote && (
+                    <p className="mt-1 font-semibold text-accent-700">{item.moderationNote}</p>
+                  )}
+                </div>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      runAction({ action: 'approve_listing', targetListingId: item.id })
+                    }
+                    className="inline-flex h-8 items-center gap-1 rounded-lg bg-brand-600 px-3 font-semibold text-white"
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    Approve
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      runAction({ action: 'remove_listing', targetListingId: item.id })
+                    }
+                    className="inline-flex h-8 items-center gap-1 rounded-lg bg-red-600 px-3 font-semibold text-white"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    Remove
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* Appeals Queue */}
+      <section className="space-y-3 rounded-3xl border border-surface-border bg-white p-5 shadow-card">
+        <h2 className="flex items-center gap-2 font-display text-lg font-bold text-ink">
+          <Scale className="h-5 w-5 text-brand-600" />
+          Moderation Appeals ({appeals.filter((a) => a.status === 'open').length} open)
+        </h2>
+        {appeals.length === 0 ? (
+          <p className="rounded-2xl bg-surface p-4 text-center text-xs text-ink-muted">
+            No user appeals submitted.
+          </p>
+        ) : (
+          <div className="space-y-2.5">
+            {appeals.map((apl) => (
+              <div
+                key={apl.id}
+                className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-surface-border bg-surface p-4 text-xs"
+              >
+                <div>
+                  <div className="flex items-center gap-2">
+                    <span className="font-bold text-ink">{apl.userName}</span>
+                    <span className="rounded-full bg-white px-2 py-0.5 text-[10px] font-bold uppercase">
+                      {apl.status}
+                    </span>
+                  </div>
+                  <p className="mt-1 font-semibold text-ink">{apl.reason}</p>
+                  <p className="text-ink-muted">{apl.message}</p>
+                </div>
+                {apl.status === 'open' && (
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        runAction({
+                          action: 'resolve_appeal',
+                          appealId: apl.id,
+                          appealDecision: 'approved',
+                          targetUserId: apl.userId,
+                          targetListingId: apl.listingId,
+                        })
+                      }
+                      className="h-8 rounded-lg bg-brand-600 px-3 font-semibold text-white"
+                    >
+                      Approve &amp; Restore
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        runAction({
+                          action: 'resolve_appeal',
+                          appealId: apl.id,
+                          appealDecision: 'rejected',
+                        })
+                      }
+                      className="h-8 rounded-lg border border-red-200 bg-white px-3 font-semibold text-red-700"
+                    >
+                      Reject
+                    </button>
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
 
       {/* Reports Queue */}
       <section className="space-y-3 rounded-3xl border border-surface-border bg-white p-5 shadow-card">
@@ -196,21 +356,36 @@ export default function AdminModerationPage() {
 
                 <div className="flex flex-wrap gap-2 pt-1">
                   {rep.targetListingId && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        runAction({
-                          action: 'remove_listing',
-                          reportId: rep.id,
-                          targetListingId: rep.targetListingId,
-                          targetUserId: rep.targetUserId,
-                        })
-                      }
-                      className="inline-flex h-8 items-center gap-1 rounded-lg bg-red-600 px-3 text-xs font-semibold text-white"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                      Remove Listing
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          runAction({
+                            action: 'remove_listing',
+                            reportId: rep.id,
+                            targetListingId: rep.targetListingId,
+                            targetUserId: rep.targetUserId,
+                          })
+                        }
+                        className="inline-flex h-8 items-center gap-1 rounded-lg bg-red-600 px-3 text-xs font-semibold text-white"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        Remove Listing
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          runAction({
+                            action: 'promote_listing',
+                            targetListingId: rep.targetListingId,
+                          })
+                        }
+                        className="inline-flex h-8 items-center gap-1 rounded-lg border border-brand-200 bg-brand-50 px-3 text-xs font-semibold text-brand-800"
+                      >
+                        <Sparkles className="h-3.5 w-3.5" />
+                        Promote
+                      </button>
+                    </>
                   )}
 
                   {rep.targetUserId && !rep.targetUserSuspended && (
@@ -244,6 +419,22 @@ export default function AdminModerationPage() {
                     >
                       <ShieldCheck className="h-3.5 w-3.5" />
                       Unsuspend Account
+                    </button>
+                  )}
+
+                  {rep.targetUserId && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        runAction({
+                          action: 'external_verify',
+                          targetUserId: rep.targetUserId,
+                        })
+                      }
+                      className="inline-flex h-8 items-center gap-1 rounded-lg border border-brand-200 bg-white px-3 text-xs font-semibold text-brand-700"
+                    >
+                      <Award className="h-3.5 w-3.5" />
+                      Grant Partner Badge
                     </button>
                   )}
 

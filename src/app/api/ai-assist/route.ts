@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
+import { CATEGORY_SLUGS } from '@/lib/categories';
 import { getCurrentUserId } from '@/lib/server/auth';
 import { generateGroundedListingAssist } from '@/lib/server/ai-assist';
 import { handleApiError } from '@/lib/server/http';
@@ -8,9 +9,7 @@ import { AppError } from '@/lib/server/store';
 const aiAssistSchema = z.object({
   notes: z.string().default(''),
   photoNames: z.array(z.string()).default([]),
-  category: z
-    .enum(['phones', 'electronics', 'vehicles', 'property', 'furniture', 'fashion', 'services', 'other', ''])
-    .optional(),
+  category: z.enum([...CATEGORY_SLUGS, '']).optional(),
   condition: z
     .enum(['brand_new', 'foreign_used', 'nigerian_used', 'refurbished', 'not_applicable', ''])
     .optional(),

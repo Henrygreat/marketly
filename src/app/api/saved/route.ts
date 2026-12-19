@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
+import { CATEGORY_SLUGS } from '@/lib/categories';
 import { getCurrentUserId } from '@/lib/server/auth';
 import { handleApiError } from '@/lib/server/http';
 import { getStore } from '@/lib/server/repository';
@@ -7,9 +8,7 @@ import { getStore } from '@/lib/server/repository';
 const createSavedSearchSchema = z.object({
   name: z.string().min(2).max(80),
   query: z.string().default(''),
-  category: z
-    .enum(['phones', 'electronics', 'vehicles', 'property', 'furniture', 'fashion', 'services', 'other', ''])
-    .default(''),
+  category: z.enum([...CATEGORY_SLUGS, '']).default(''),
   state: z.string().default(''),
   city: z.string().default(''),
   minPrice: z.number().nullable().default(null),

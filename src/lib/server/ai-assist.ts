@@ -22,6 +22,8 @@ export interface AiAssistSuggestion {
 function inferCategoryFromText(text: string): CategorySlug {
   const lower = text.toLowerCase();
   if (/(iphone|samsung|tecno|infinix|redmi|pixel|ipad|tablet|phone)/.test(lower)) return 'phones';
+  if (/(tyre|headlight|bumper|alternator|car part|spare part|brake pad)/.test(lower))
+    return 'vehicle_parts';
   if (/(toyota|honda|lexus|mercedes|corolla|camry|accord|suv|car|bus|mileage)/.test(lower))
     return 'vehicles';
   if (/(flat|duplex|bedroom|apartment|self-contain|land|shop|office|rent|shortlet)/.test(lower))
@@ -29,6 +31,13 @@ function inferCategoryFromText(text: string): CategorySlug {
   if (/(macbook|laptop|tv|television|inverter|solar|ecoflow|speaker|ps5|camera)/.test(lower))
     return 'electronics';
   if (/(sofa|chair|bed|wardrobe|table|mattress|dining|furniture)/.test(lower)) return 'furniture';
+  if (/(skincare|perfume|wig|serum|lotion|clipper|beauty)/.test(lower)) return 'health_beauty';
+  if (/(stroller|crib|baby|pampers|toddler|diaper)/.test(lower)) return 'babies_kids';
+  if (/(poultry|livestock|tractor|fertilizer|rice bag|cassava|catfish|farm)/.test(lower))
+    return 'agriculture';
+  if (/(bakery|oven|pos terminal|salon|industrial|generator|commercial)/.test(lower))
+    return 'commercial_equipment';
+  if (/(vacancy|hiring|cv|resume|job|sales rep|developer wanted)/.test(lower)) return 'jobs';
   if (/(nike|adidas|shoe|sneaker|bag|dress|watch|shirt|fashion)/.test(lower)) return 'fashion';
   if (/(repair|service|plumbing|install|technician|cleaning|delivery|design)/.test(lower))
     return 'services';

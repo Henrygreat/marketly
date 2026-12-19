@@ -1,6 +1,15 @@
 import { notFound } from 'next/navigation';
-import { Clock, Eye, MapPin, MessageSquare, PackageCheck, Store } from 'lucide-react';
-import { formatMemberSince } from '@/lib/format';
+import {
+  Clock,
+  Eye,
+  Globe,
+  MapPin,
+  MessageSquare,
+  PackageCheck,
+  Star,
+  Store,
+} from 'lucide-react';
+import { formatMemberSince, formatRelativeTime } from '@/lib/format';
 import { getCurrentUserId } from '@/lib/server/auth';
 import { getStore } from '@/lib/server/repository';
 import { StorefrontClient } from '@/components/StorefrontClient';
@@ -13,7 +22,7 @@ export default async function StorefrontPage({ params }: { params: { slug: strin
   const storefront = await getStore().getStorefrontBySlugOrId(params.slug, viewerId);
   if (!storefront) notFound();
 
-  const { seller, listings, stats } = storefront;
+  const { seller, listings, reviews, stats } = storefront;
 
   return (
     <div className="space-y-6">
@@ -41,13 +50,50 @@ export default async function StorefrontPage({ params }: { params: { slug: strin
                   {seller.openingHours}
                 </span>
               )}
+              <span>Last seen {formatRelativeTime(seller.lastActiveAt)}</span>
               <span>Member since {formatMemberSince(seller.createdAt)}</span>
             </div>
             <VerificationBadges
               phoneVerified={seller.phoneVerified}
               emailVerified={seller.emailVerified}
               idVerified={seller.idVerified}
+              externalVerified={seller.externalVerified}
             />
+
+            {(seller.websiteUrl || seller.instagramHandle || seller.avgRating !== null) && (
+              <div className="flex flex-wrap items-center gap-3 pt-1 text-xs">
+                {seller.avgRating !== null && (
+                  <span className="inline-flex items-center gap-1 font-bold text-accent-700">
+                    <Star className="h-3.5 w-3.5 fill-accent-500 text-accent-500" />
+                    {seller.avgRating} ({seller.reviewCount} reviews)
+                  </span>
+                )}
+                {seller.responseRatePct !== null && (
+                  <span className="text-ink-muted">
+                    {seller.responseRatePct}% response rate
+                    {seller.avgResponseMinutes !== null
+                      ? ` (~${seller.avgResponseMinutes} min)`
+                      : ''}
+                  </span>
+                )}
+                {seller.websiteUrl && (
+                  <a
+                    href={seller.websiteUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 font-semibold text-brand-700 hover:underline"
+                  >
+                    <Globe className="h-3.5 w-3.5" />
+                    Website
+                  </a>
+                )}
+                {seller.instagramHandle && (
+                  <span className="font-semibold text-ink-muted">
+                    IG: {seller.instagramHandle}
+                  </span>
+                )}
+              </div>
+            )}
           </div>
 
           <div className="grid grid-cols-3 gap-3 sm:min-w-[300px]">
@@ -70,7 +116,7 @@ export default async function StorefrontPage({ params }: { params: { slug: strin
         </div>
       </section>
 
-      <StorefrontClient listings={listings} />
+      <StorefrontClient sellerId={seller.id} listings={listings} initialReviews={reviews} />
     </div>
   );
 }

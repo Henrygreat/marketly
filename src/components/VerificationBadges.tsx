@@ -1,17 +1,19 @@
-import { BadgeCheck, MailCheck, PhoneCall, ShieldCheck } from 'lucide-react';
+import { Award, BadgeCheck, MailCheck, PhoneCall, ShieldCheck } from 'lucide-react';
 
 export function VerificationBadges({
   phoneVerified,
   emailVerified,
   idVerified,
+  externalVerified = false,
   compact = false,
 }: {
   phoneVerified: boolean;
   emailVerified: boolean;
   idVerified: boolean;
+  externalVerified?: boolean;
   compact?: boolean;
 }) {
-  if (!phoneVerified && !emailVerified && !idVerified) {
+  if (!phoneVerified && !emailVerified && !idVerified && !externalVerified) {
     return (
       <span className="inline-flex items-center gap-1 rounded-full bg-surface-muted px-2.5 py-0.5 text-xs font-medium text-ink-muted">
         Unverified contact
@@ -21,6 +23,15 @@ export function VerificationBadges({
 
   return (
     <div className="flex flex-wrap items-center gap-1.5">
+      {externalVerified && (
+        <span
+          title="Independently verified through Marketly's external verification service"
+          className="inline-flex items-center gap-1 rounded-full bg-brand-600 px-2.5 py-0.5 text-xs font-bold text-white shadow-sm"
+        >
+          <Award className="h-3.5 w-3.5 text-accent-200" />
+          {compact ? 'Verified' : 'Verified Partner'}
+        </span>
+      )}
       {phoneVerified && (
         <span
           title="+234 Phone verified via OTP"

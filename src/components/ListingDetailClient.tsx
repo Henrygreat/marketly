@@ -8,14 +8,17 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  Clock,
   Copy,
   Flag,
   HandCoins,
   Lock,
   MapPin,
   MessageSquare,
+  PhoneCall,
   Share2,
   ShieldAlert,
+  Star,
   Store,
   X,
 } from 'lucide-react';
@@ -68,6 +71,12 @@ export function ListingDetailClient({
   const [reportReason, setReportReason] = useState('Suspected scam or misleading info');
   const [reportDetails, setReportDetails] = useState('');
   const [reportStatus, setReportStatus] = useState<string | null>(null);
+
+  const [showCallbackModal, setShowCallbackModal] = useState(false);
+  const [callbackName, setCallbackName] = useState(user?.fullName ?? '');
+  const [callbackPhone, setCallbackPhone] = useState(user?.phoneE164 ?? '+234');
+  const [callbackTime, setCallbackTime] = useState('Today between 12pm and 5pm');
+  const [callbackStatus, setCallbackStatus] = useState<string | null>(null);
 
   const isOwner = user?.id === listing.sellerId;
   const categoryDef = CATEGORY_MAP[listing.category];
@@ -165,6 +174,30 @@ export function ListingDetailClient({
     setTimeout(() => {
       setShowReportModal(false);
       setReportStatus(null);
+    }, 1500);
+  }
+
+  async function handleSubmitCallback(e: React.FormEvent) {
+    e.preventDefault();
+    setCallbackStatus(null);
+    const res = await fetch(`/api/listings/${listing.id}/callback`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: callbackName || user?.fullName || 'Buyer',
+        phone: callbackPhone,
+        preferredTime: callbackTime,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      setCallbackStatus(data.error || 'Could not send callback request.');
+      return;
+    }
+    setCallbackStatus('Callback request sent! The seller has been alerted.');
+    setTimeout(() => {
+      setShowCallbackModal(false);
+      setCallbackStatus(null);
     }, 1500);
   }
 
@@ -307,12 +340,24 @@ export function ListingDetailClient({
                   </p>
                 )}
               </div>
-              {listing.isNegotiable && (
+              {listing.isNegotiable ? (
                 <span className="rounded-full bg-brand-50 px-3 py-1 text-xs font-semibold text-brand-700">
                   Negotiable
                 </span>
+              ) : (
+                <span className="rounded-full bg-surface-muted px-3 py-1 text-xs font-semibold text-ink-muted">
+                  Firm Price
+                </span>
               )}
             </div>
+
+            {listing.status === 'pending_review' && (
+              <div className="rounded-2xl border border-accent-200 bg-accent-50 p-3 text-xs font-medium text-accent-700">
+                <strong>Held for Moderation Review:</strong>{' '}
+                {listing.moderationNote ||
+                  'This listing is pending moderator approval before becoming publicly searchable.'}
+              </div>
+            )}
 
             <h1 className="font-display text-2xl font-bold leading-snug text-ink">
               {listing.title}
@@ -374,14 +419,34 @@ export function ListingDetailClient({
                       : 'Message Seller'}
                 </button>
 
+                {listing.isNegotiable ? (
+                  <button
+                    type="button"
+                    disabled={listing.status === 'sold' || listing.status === 'pending_review'}
+                    onClick={() => setShowOfferModal(true)}
+                    className="flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-accent-500 text-sm font-semibold text-white shadow-sm transition hover:bg-accent-600 disabled:opacity-50"
+                  >
+                    <HandCoins className="h-4 w-4" />
+                    Make a Structured Offer
+                  </button>
+                ) : (
+                  <div className="rounded-xl border border-surface-border bg-surface px-3 py-2.5 text-center text-xs font-semibold text-ink-muted">
+                    Firm price listing — offers are disabled by seller
+                  </div>
+                )}
+
                 <button
                   type="button"
-                  disabled={listing.status === 'sold'}
-                  onClick={() => setShowOfferModal(true)}
-                  className="flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-accent-500 text-sm font-semibold text-white shadow-sm transition hover:bg-accent-600 disabled:opacity-50"
+                  disabled={listing.status !== 'active'}
+                  onClick={() => {
+                    if (!callbackName && user?.fullName) setCallbackName(user.fullName);
+                    if (callbackPhone === '+234' && user?.phoneE164) setCallbackPhone(user.phoneE164);
+                    setShowCallbackModal(true);
+                  }}
+                  className="flex h-10 w-full items-center justify-center gap-2 rounded-xl border border-brand-200 bg-brand-50 text-xs font-semibold text-brand-800 hover:bg-brand-100 disabled:opacity-50"
                 >
-                  <HandCoins className="h-4 w-4" />
-                  Make a Structured Offer
+                  <PhoneCall className="h-4 w-4" />
+                  Request Call Back (+234)
                 </button>
               </div>
             )}
@@ -446,7 +511,32 @@ export function ListingDetailClient({
               phoneVerified={listing.seller.phoneVerified}
               emailVerified={listing.seller.emailVerified}
               idVerified={listing.seller.idVerified}
+              externalVerified={listing.seller.externalVerified}
             />
+
+            <div className="grid grid-cols-2 gap-2 rounded-2xl bg-surface p-3 text-xs">
+              <div className="flex items-center gap-1.5 text-ink-muted">
+                <Clock className="h-3.5 w-3.5 text-brand-600" />
+                <span>Last seen {formatRelativeTime(listing.seller.lastActiveAt)}</span>
+              </div>
+              <div className="flex items-center gap-1.5 text-ink-muted">
+                <Star className="h-3.5 w-3.5 fill-accent-500 text-accent-500" />
+                <span>
+                  {listing.seller.avgRating !== null
+                    ? `${listing.seller.avgRating} (${listing.seller.reviewCount} reviews)`
+                    : 'No reviews yet'}
+                </span>
+              </div>
+              {listing.seller.responseRatePct !== null && (
+                <div className="col-span-2 text-ink-muted">
+                  <strong className="text-ink">{listing.seller.responseRatePct}%</strong> chat
+                  response rate
+                  {listing.seller.avgResponseMinutes !== null
+                    ? ` • avg ${listing.seller.avgResponseMinutes} min reply`
+                    : ''}
+                </div>
+              )}
+            </div>
 
             <div className="flex items-start gap-2 rounded-xl bg-surface p-3 text-xs text-ink-muted">
               <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-brand-600" />
@@ -687,6 +777,81 @@ export function ListingDetailClient({
               className="flex h-11 w-full items-center justify-center rounded-xl bg-red-600 text-sm font-semibold text-white hover:bg-red-700"
             >
               Submit Report
+            </button>
+          </form>
+        </div>
+      )}
+
+      {/* Request Call Back Modal */}
+      {showCallbackModal && (
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/45 p-4 sm:items-center">
+          <form
+            onSubmit={handleSubmitCallback}
+            className="w-full max-w-md space-y-4 rounded-3xl bg-white p-5 shadow-elevated"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-display text-lg font-bold text-ink">Request a Call Back</h3>
+              <button
+                type="button"
+                aria-label="Close callback dialog"
+                onClick={() => setShowCallbackModal(false)}
+                className="rounded-lg p-1.5 text-ink-muted hover:bg-surface-muted"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <p className="text-xs text-ink-muted">
+              Leave your Nigerian +234 number so the seller can call you back without exposing their
+              personal phone publicly.
+            </p>
+
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-ink">Your Name</label>
+              <input
+                type="text"
+                required
+                value={callbackName}
+                onChange={(e) => setCallbackName(e.target.value)}
+                placeholder="e.g. Chidi Eze"
+                className="h-10 w-full rounded-xl border border-surface-border bg-surface px-3 text-sm"
+              />
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-ink">+234 Phone Number</label>
+              <input
+                type="tel"
+                required
+                value={callbackPhone}
+                onChange={(e) => setCallbackPhone(e.target.value)}
+                placeholder="+2348031234567"
+                className="h-10 w-full rounded-xl border border-surface-border bg-surface px-3 text-sm"
+              />
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-ink">
+                Best Time to Call (optional)
+              </label>
+              <input
+                type="text"
+                value={callbackTime}
+                onChange={(e) => setCallbackTime(e.target.value)}
+                className="h-10 w-full rounded-xl border border-surface-border bg-surface px-3 text-sm"
+              />
+            </div>
+
+            {callbackStatus && (
+              <p className="rounded-xl bg-brand-50 p-2.5 text-xs font-medium text-brand-800">
+                {callbackStatus}
+              </p>
+            )}
+
+            <button
+              type="submit"
+              className="flex h-11 w-full items-center justify-center rounded-xl bg-brand-600 text-sm font-semibold text-white hover:bg-brand-700"
+            >
+              Send Callback Request
             </button>
           </form>
         </div>

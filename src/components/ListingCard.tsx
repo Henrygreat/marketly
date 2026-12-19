@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { Bookmark, MapPin, ShieldCheck } from 'lucide-react';
+import { Bookmark, MapPin, ShieldCheck, Star } from 'lucide-react';
 import { useState } from 'react';
 import { CONDITION_LABELS } from '@/lib/categories';
 import { formatNaira, formatRelativeTime } from '@/lib/format';
@@ -18,7 +18,10 @@ export function ListingCard({
   const [saving, setSaving] = useState(false);
 
   const coverUrl = listing.photos[0]?.url || '/seed/iphone-14-pro.svg';
-  const isVerified = listing.seller.phoneVerified || listing.seller.idVerified;
+  const isVerified =
+    listing.seller.externalVerified ||
+    listing.seller.phoneVerified ||
+    listing.seller.idVerified;
   const showSponsored =
     listing.isPromoted &&
     (!listing.promotedUntil || new Date(listing.promotedUntil).getTime() > Date.now());
@@ -131,12 +134,20 @@ export function ListingCard({
               <span className="truncate font-medium">
                 {listing.seller.businessName || listing.seller.fullName}
               </span>
-              {isVerified && (
-                <span className="inline-flex shrink-0 items-center gap-0.5 font-semibold text-brand-700">
-                  <ShieldCheck className="h-3.5 w-3.5" />
-                  Verified
-                </span>
-              )}
+              <div className="flex shrink-0 items-center gap-1.5">
+                {listing.seller.avgRating !== null && (
+                  <span className="inline-flex items-center gap-0.5 font-semibold text-accent-700">
+                    <Star className="h-3 w-3 fill-accent-500 text-accent-500" />
+                    {listing.seller.avgRating}
+                  </span>
+                )}
+                {isVerified && (
+                  <span className="inline-flex items-center gap-0.5 font-semibold text-brand-700">
+                    <ShieldCheck className="h-3.5 w-3.5" />
+                    {listing.seller.externalVerified ? 'Verified' : 'ID'}
+                  </span>
+                )}
+              </div>
             </div>
           </div>
         </div>

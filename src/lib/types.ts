@@ -2,9 +2,15 @@ export type CategorySlug =
   | 'phones'
   | 'electronics'
   | 'vehicles'
+  | 'vehicle_parts'
   | 'property'
   | 'furniture'
   | 'fashion'
+  | 'health_beauty'
+  | 'babies_kids'
+  | 'agriculture'
+  | 'commercial_equipment'
+  | 'jobs'
   | 'services'
   | 'other';
 
@@ -15,9 +21,21 @@ export type ListingCondition =
   | 'refurbished'
   | 'not_applicable';
 
-export type ListingStatus = 'draft' | 'active' | 'reserved' | 'sold' | 'removed';
+export type ListingStatus =
+  | 'draft'
+  | 'pending_review'
+  | 'active'
+  | 'reserved'
+  | 'sold'
+  | 'removed';
 
-export type OfferStatus = 'pending' | 'countered' | 'accepted' | 'declined' | 'withdrawn';
+export type OfferStatus =
+  | 'pending'
+  | 'countered'
+  | 'accepted'
+  | 'declined'
+  | 'withdrawn'
+  | 'expired';
 
 export interface ListingPhoto {
   id: string;
@@ -37,6 +55,8 @@ export interface Profile {
   businessSlug: string | null;
   businessBio: string | null;
   openingHours: string | null;
+  websiteUrl: string | null;
+  instagramHandle: string | null;
   state: string;
   city: string;
   area: string | null;
@@ -44,9 +64,13 @@ export interface Profile {
   phoneVerified: boolean;
   emailVerified: boolean;
   idVerified: boolean;
+  externalVerified: boolean;
+  externalVerifiedAt: string | null;
+  externalVerificationRef: string | null;
   isAdmin: boolean;
   isSuspended: boolean;
   suspensionReason: string | null;
+  lastActiveAt: string;
   createdAt: string;
 }
 
@@ -58,6 +82,8 @@ export interface PublicSellerProfile {
   businessSlug: string | null;
   businessBio: string | null;
   openingHours: string | null;
+  websiteUrl: string | null;
+  instagramHandle: string | null;
   state: string;
   city: string;
   area: string | null;
@@ -65,7 +91,13 @@ export interface PublicSellerProfile {
   phoneVerified: boolean;
   emailVerified: boolean;
   idVerified: boolean;
+  externalVerified: boolean;
   isSuspended: boolean;
+  lastActiveAt: string;
+  avgRating: number | null;
+  reviewCount: number;
+  responseRatePct: number | null;
+  avgResponseMinutes: number | null;
   createdAt: string;
   phoneE164?: string | null;
 }
@@ -79,6 +111,7 @@ export interface Listing {
   condition: ListingCondition;
   priceNgn: number;
   previousPriceNgn: number | null;
+  minOfferNgn: number | null;
   isNegotiable: boolean;
   state: string;
   city: string;
@@ -86,6 +119,7 @@ export interface Listing {
   attributes: Record<string, string | number | boolean | null>;
   photos: ListingPhoto[];
   status: ListingStatus;
+  moderationNote?: string | null;
   viewsCount: number;
   savesCount: number;
   enquiriesCount: number;
@@ -112,6 +146,7 @@ export interface Offer {
   note: string | null;
   status: OfferStatus;
   parentOfferId: string | null;
+  expiresAt: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -148,6 +183,46 @@ export interface ConversationDetail {
   blockedByOther: boolean;
 }
 
+export interface SellerReview {
+  id: string;
+  sellerId: string;
+  reviewerId: string;
+  reviewerName: string;
+  conversationId: string;
+  listingId: string;
+  listingTitle: string;
+  rating: number;
+  comment: string;
+  sellerReply: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CallbackRequest {
+  id: string;
+  listingId: string;
+  sellerId: string;
+  requesterId: string | null;
+  requesterName: string;
+  phoneE164: string;
+  preferredTime: string | null;
+  status: 'pending' | 'called' | 'dismissed';
+  createdAt: string;
+}
+
+export interface ModerationAppeal {
+  id: string;
+  userId: string;
+  userName?: string;
+  listingId: string | null;
+  reason: string;
+  message: string;
+  status: 'open' | 'approved' | 'rejected';
+  adminNote: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface SavedSearch {
   id: string;
   userId: string;
@@ -167,7 +242,7 @@ export interface SavedSearch {
 export interface MarketAlert {
   id: string;
   userId: string;
-  type: 'saved_search_match' | 'price_drop' | 'buyer_request_match';
+  type: 'saved_search_match' | 'price_drop' | 'buyer_request_match' | 'callback_request' | 'moderation';
   title: string;
   body: string;
   listingId: string | null;
@@ -220,12 +295,16 @@ export interface ModerationAuditLog {
   action:
     | 'remove_listing'
     | 'restore_listing'
+    | 'approve_listing'
     | 'suspend_account'
     | 'unsuspend_account'
     | 'resolve_report'
     | 'dismiss_report'
     | 'promote_listing'
-    | 'unpromote_listing';
+    | 'unpromote_listing'
+    | 'external_verify'
+    | 'external_revoke'
+    | 'resolve_appeal';
   targetListingId: string | null;
   targetUserId: string | null;
   reportId: string | null;

@@ -1,5 +1,5 @@
 -- Standalone PostgreSQL Schema for Marketly (Coolify / Docker / Managed Postgres)
--- Safe to run idempotently via CREATE TABLE IF NOT EXISTS
+-- Idempotent across fresh and existing deployments
 
 create extension if not exists "pgcrypto";
 
@@ -15,6 +15,8 @@ create table if not exists public.profiles (
   business_slug text unique,
   business_bio text,
   opening_hours text,
+  website_url text,
+  instagram_handle text,
   state text not null default 'Lagos',
   city text not null default 'Ikeja',
   area text,
@@ -22,12 +24,23 @@ create table if not exists public.profiles (
   phone_verified boolean not null default false,
   email_verified boolean not null default false,
   id_verified boolean not null default false,
+  external_verified boolean not null default false,
+  external_verified_at timestamptz,
+  external_verification_ref text,
   is_admin boolean not null default false,
   is_suspended boolean not null default false,
   suspension_reason text,
+  last_active_at timestamptz not null default now(),
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
+
+alter table public.profiles add column if not exists website_url text;
+alter table public.profiles add column if not exists instagram_handle text;
+alter table public.profiles add column if not exists external_verified boolean not null default false;
+alter table public.profiles add column if not exists external_verified_at timestamptz;
+alter table public.profiles add column if not exists external_verification_ref text;
+alter table public.profiles add column if not exists last_active_at timestamptz not null default now();
 
 create index if not exists idx_profiles_phone on public.profiles (phone_e164) where phone_e164 is not null;
 
@@ -47,21 +60,21 @@ create table if not exists public.listings (
   seller_id text not null references public.profiles(id) on delete cascade,
   title text not null,
   description text not null,
-  category text not null check (category in (
-    'phones', 'electronics', 'vehicles', 'property', 'furniture', 'fashion', 'services', 'other'
-  )),
+  category text not null,
   condition text not null default 'nigerian_used' check (condition in (
     'brand_new', 'foreign_used', 'nigerian_used', 'refurbished', 'not_applicable'
   )),
   price_ngn bigint not null check (price_ngn >= 0),
   previous_price_ngn bigint,
+  min_offer_ngn bigint,
   is_negotiable boolean not null default true,
   state text not null,
   city text not null,
   area text not null,
   attributes jsonb not null default '{}'::jsonb,
   photos jsonb not null default '[]'::jsonb,
-  status text not null default 'draft' check (status in ('draft', 'active', 'reserved', 'sold', 'removed')),
+  status text not null default 'draft',
+  moderation_note text,
   views_count integer not null default 0,
   saves_count integer not null default 0,
   enquiries_count integer not null default 0,
@@ -71,6 +84,18 @@ create table if not exists public.listings (
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
+
+alter table public.listings add column if not exists min_offer_ngn bigint;
+alter table public.listings add column if not exists moderation_note text;
+alter table public.listings drop constraint if exists listings_category_check;
+alter table public.listings add constraint listings_category_check check (category in (
+  'phones', 'electronics', 'vehicles', 'vehicle_parts', 'property', 'furniture', 'fashion',
+  'health_beauty', 'babies_kids', 'agriculture', 'commercial_equipment', 'jobs', 'services', 'other'
+));
+alter table public.listings drop constraint if exists listings_status_check;
+alter table public.listings add constraint listings_status_check check (status in (
+  'draft', 'pending_review', 'active', 'reserved', 'sold', 'removed'
+));
 
 create index if not exists idx_listings_status_category on public.listings (status, category, renewed_at desc);
 create index if not exists idx_listings_location on public.listings (state, city) where status = 'active';
@@ -103,7 +128,7 @@ create table if not exists public.saved_searches (
 create table if not exists public.alerts (
   id text primary key,
   user_id text not null references public.profiles(id) on delete cascade,
-  type text not null check (type in ('saved_search_match', 'price_drop', 'buyer_request_match')),
+  type text not null,
   title text not null,
   body text not null,
   listing_id text references public.listings(id) on delete set null,
@@ -111,6 +136,11 @@ create table if not exists public.alerts (
   is_read boolean not null default false,
   created_at timestamptz not null default now()
 );
+
+alter table public.alerts drop constraint if exists alerts_type_check;
+alter table public.alerts add constraint alerts_type_check check (type in (
+  'saved_search_match', 'price_drop', 'buyer_request_match', 'callback_request', 'moderation'
+));
 
 create index if not exists idx_alerts_user on public.alerts (user_id, created_at desc);
 
@@ -136,11 +166,18 @@ create table if not exists public.offers (
   amount_ngn bigint not null check (amount_ngn > 0),
   proposed_by text not null check (proposed_by in ('buyer', 'seller')),
   note text,
-  status text not null default 'pending' check (status in ('pending', 'countered', 'accepted', 'declined', 'withdrawn')),
+  status text not null default 'pending',
   parent_offer_id text references public.offers(id) on delete set null,
+  expires_at timestamptz,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
+
+alter table public.offers add column if not exists expires_at timestamptz;
+alter table public.offers drop constraint if exists offers_status_check;
+alter table public.offers add constraint offers_status_check check (status in (
+  'pending', 'countered', 'accepted', 'declined', 'withdrawn', 'expired'
+));
 
 create table if not exists public.messages (
   id text primary key,
@@ -153,6 +190,32 @@ create table if not exists public.messages (
 );
 
 create index if not exists idx_messages_conversation on public.messages (conversation_id, created_at asc);
+
+create table if not exists public.seller_reviews (
+  id text primary key,
+  seller_id text not null references public.profiles(id) on delete cascade,
+  reviewer_id text not null references public.profiles(id) on delete cascade,
+  conversation_id text not null references public.conversations(id) on delete cascade,
+  listing_id text not null references public.listings(id) on delete cascade,
+  rating integer not null check (rating between 1 and 5),
+  comment text not null,
+  seller_reply text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  unique (conversation_id, reviewer_id)
+);
+
+create table if not exists public.callback_requests (
+  id text primary key,
+  listing_id text not null references public.listings(id) on delete cascade,
+  seller_id text not null references public.profiles(id) on delete cascade,
+  requester_id text references public.profiles(id) on delete set null,
+  requester_name text not null,
+  phone_e164 text not null,
+  preferred_time text,
+  status text not null default 'pending' check (status in ('pending', 'called', 'dismissed')),
+  created_at timestamptz not null default now()
+);
 
 create table if not exists public.blocks (
   blocker_id text not null references public.profiles(id) on delete cascade,
@@ -178,13 +241,22 @@ create table if not exists public.reports (
   updated_at timestamptz not null default now()
 );
 
+create table if not exists public.moderation_appeals (
+  id text primary key,
+  user_id text not null references public.profiles(id) on delete cascade,
+  listing_id text references public.listings(id) on delete set null,
+  reason text not null,
+  message text not null,
+  status text not null default 'open' check (status in ('open', 'approved', 'rejected')),
+  admin_note text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
 create table if not exists public.moderation_audit_logs (
   id text primary key,
   actor_id text not null references public.profiles(id) on delete restrict,
-  action text not null check (action in (
-    'remove_listing', 'restore_listing', 'suspend_account', 'unsuspend_account',
-    'resolve_report', 'dismiss_report', 'promote_listing', 'unpromote_listing'
-  )),
+  action text not null,
   target_listing_id text references public.listings(id) on delete set null,
   target_user_id text references public.profiles(id) on delete set null,
   report_id text references public.reports(id) on delete set null,
@@ -193,13 +265,18 @@ create table if not exists public.moderation_audit_logs (
   created_at timestamptz not null default now()
 );
 
+alter table public.moderation_audit_logs drop constraint if exists moderation_audit_logs_action_check;
+alter table public.moderation_audit_logs add constraint moderation_audit_logs_action_check check (action in (
+  'remove_listing', 'restore_listing', 'approve_listing', 'suspend_account', 'unsuspend_account',
+  'resolve_report', 'dismiss_report', 'promote_listing', 'unpromote_listing',
+  'external_verify', 'external_revoke', 'resolve_appeal'
+));
+
 create table if not exists public.buyer_requests (
   id text primary key,
   buyer_id text not null references public.profiles(id) on delete cascade,
   title text not null,
-  category text not null check (category in (
-    'phones', 'electronics', 'vehicles', 'property', 'furniture', 'fashion', 'services', 'other'
-  )),
+  category text not null,
   max_budget_ngn bigint not null check (max_budget_ngn > 0),
   state text not null,
   city text not null,
@@ -207,6 +284,12 @@ create table if not exists public.buyer_requests (
   status text not null default 'open' check (status in ('open', 'fulfilled', 'closed')),
   created_at timestamptz not null default now()
 );
+
+alter table public.buyer_requests drop constraint if exists buyer_requests_category_check;
+alter table public.buyer_requests add constraint buyer_requests_category_check check (category in (
+  'phones', 'electronics', 'vehicles', 'vehicle_parts', 'property', 'furniture', 'fashion',
+  'health_beauty', 'babies_kids', 'agriculture', 'commercial_equipment', 'jobs', 'services', 'other'
+));
 
 create table if not exists public.buyer_request_responses (
   id text primary key,

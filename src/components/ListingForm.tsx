@@ -27,9 +27,15 @@ const SAMPLE_PHOTOS: Record<CategorySlug, string> = {
   phones: '/seed/iphone-14-pro.svg',
   electronics: '/seed/macbook-pro.svg',
   vehicles: '/seed/toyota-corolla.svg',
+  vehicle_parts: '/seed/toyota-corolla.svg',
   property: '/seed/abuja-flat.svg',
   furniture: '/seed/sofa.svg',
   fashion: '/seed/sneakers.svg',
+  health_beauty: '/seed/sneakers.svg',
+  babies_kids: '/seed/sofa.svg',
+  agriculture: '/seed/power-station.svg',
+  commercial_equipment: '/seed/ac-service.svg',
+  jobs: '/seed/macbook-pro.svg',
   services: '/seed/ac-service.svg',
   other: '/seed/power-station.svg',
 };
@@ -57,6 +63,9 @@ export function ListingForm({ existing }: { existing?: Listing }) {
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
 
   const [priceNgn, setPriceNgn] = useState(existing ? String(existing.priceNgn) : '');
+  const [minOfferNgn, setMinOfferNgn] = useState(
+    existing?.minOfferNgn ? String(existing.minOfferNgn) : ''
+  );
   const [isNegotiable, setIsNegotiable] = useState(existing?.isNegotiable ?? true);
   const [stateVal, setStateVal] = useState(existing?.state ?? user?.state ?? 'Lagos');
   const [cityVal, setCityVal] = useState(existing?.city ?? user?.city ?? 'Ikeja');
@@ -266,6 +275,7 @@ export function ListingForm({ existing }: { existing?: Listing }) {
         category,
         condition,
         priceNgn: parsedPrice,
+        minOfferNgn: isNegotiable && minOfferNgn ? Number(minOfferNgn) : null,
         isNegotiable,
         state: stateVal,
         city: cityVal,
@@ -681,6 +691,23 @@ export function ListingForm({ existing }: { existing?: Listing }) {
                 </label>
               </div>
             </div>
+
+            {isNegotiable && (
+              <div>
+                <label htmlFor="listing-min-offer" className="mb-1 block text-xs font-bold text-ink">
+                  Minimum Acceptable Offer (₦, optional)
+                </label>
+                <input
+                  id="listing-min-offer"
+                  type="number"
+                  min={1}
+                  value={minOfferNgn}
+                  onChange={(e) => setMinOfferNgn(e.target.value)}
+                  placeholder="Optional floor to block lowball offers automatically"
+                  className="h-11 w-full rounded-xl border border-surface-border bg-surface px-3 text-sm text-ink"
+                />
+              </div>
+            )}
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
               <div>

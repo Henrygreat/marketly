@@ -5,6 +5,7 @@ import { Pool, type PoolClient } from 'pg';
 import type {
   BuyerRequest,
   BuyerRequestResponse,
+  CallbackRequest,
   CategorySlug,
   ChatMessage,
   Conversation,
@@ -15,12 +16,14 @@ import type {
   ListingStatus,
   ListingWithSeller,
   MarketAlert,
+  ModerationAppeal,
   ModerationAuditLog,
   ModerationReport,
   Offer,
   Profile,
   PublicSellerProfile,
   SavedSearch,
+  SellerReview,
 } from '@/lib/types';
 import { formatNaira } from '@/lib/format';
 import { normalizeNigerianPhone } from '@/lib/nigeria';
@@ -31,6 +34,11 @@ import { deliverVerificationCode } from './notifications';
 import { RATE_LIMIT_RULES, RateLimitError, type RateLimitRule } from './rate-limit';
 import { createInitialSeedDatabase } from './seed-data';
 import type { SearchListingsParams } from './store';
+import {
+  applySponsoredSlotCap,
+  computeSellerMetrics,
+  evaluateListingPublishGuard,
+} from './trust-rules';
 
 let poolInstance: Pool | null = null;
 let initPromise: Promise<void> | null = null;
@@ -74,11 +82,12 @@ async function runSchemaAndSeed(client: PoolClient, forceSeed = false): Promise<
     await client.query(
       `insert into public.profiles (
         id, full_name, email, password_hash, phone_e164, phone_public, account_type,
-        business_name, business_slug, business_bio, opening_hours, state, city, area,
-        avatar_url, phone_verified, email_verified, id_verified, is_admin, is_suspended,
-        suspension_reason, created_at, updated_at
+        business_name, business_slug, business_bio, opening_hours, website_url, instagram_handle,
+        state, city, area, avatar_url, phone_verified, email_verified, id_verified,
+        external_verified, external_verified_at, external_verification_ref,
+        is_admin, is_suspended, suspension_reason, last_active_at, created_at, updated_at
       ) values (
-        $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$22
+        $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$28
       ) on conflict (id) do nothing`,
       [
         p.id,
@@ -92,6 +101,8 @@ async function runSchemaAndSeed(client: PoolClient, forceSeed = false): Promise<
         p.businessSlug,
         p.businessBio,
         p.openingHours,
+        p.websiteUrl,
+        p.instagramHandle,
         p.state,
         p.city,
         p.area,
@@ -99,9 +110,13 @@ async function runSchemaAndSeed(client: PoolClient, forceSeed = false): Promise<
         p.phoneVerified,
         p.emailVerified,
         p.idVerified,
+        p.externalVerified,
+        p.externalVerifiedAt,
+        p.externalVerificationRef,
         p.isAdmin,
         p.isSuspended,
         p.suspensionReason,
+        p.lastActiveAt,
         p.createdAt,
       ]
     );
@@ -111,10 +126,10 @@ async function runSchemaAndSeed(client: PoolClient, forceSeed = false): Promise<
     await client.query(
       `insert into public.listings (
         id, seller_id, title, description, category, condition, price_ngn, previous_price_ngn,
-        is_negotiable, state, city, area, attributes, photos, status, views_count, saves_count,
-        enquiries_count, is_promoted, promoted_until, renewed_at, created_at, updated_at
+        min_offer_ngn, is_negotiable, state, city, area, attributes, photos, status, moderation_note,
+        views_count, saves_count, enquiries_count, is_promoted, promoted_until, renewed_at, created_at, updated_at
       ) values (
-        $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23
+        $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25
       ) on conflict (id) do nothing`,
       [
         l.id,
@@ -125,6 +140,7 @@ async function runSchemaAndSeed(client: PoolClient, forceSeed = false): Promise<
         l.condition,
         l.priceNgn,
         l.previousPriceNgn,
+        l.minOfferNgn,
         l.isNegotiable,
         l.state,
         l.city,
@@ -132,6 +148,7 @@ async function runSchemaAndSeed(client: PoolClient, forceSeed = false): Promise<
         JSON.stringify(l.attributes),
         JSON.stringify(l.photos),
         l.status,
+        l.moderationNote ?? null,
         l.viewsCount,
         l.savesCount,
         l.enquiriesCount,
@@ -214,6 +231,52 @@ async function runSchemaAndSeed(client: PoolClient, forceSeed = false): Promise<
       ]
     );
   }
+
+  for (const c of seed.conversations) {
+    await client.query(
+      `insert into public.conversations (
+        id, listing_id, buyer_id, seller_id, collection_note, share_seller_phone, last_message_at, created_at
+      ) values ($1,$2,$3,$4,$5,$6,$7,$8) on conflict (id) do nothing`,
+      [
+        c.id,
+        c.listingId,
+        c.buyerId,
+        c.sellerId,
+        c.collectionNote,
+        c.shareSellerPhone,
+        c.lastMessageAt,
+        c.createdAt,
+      ]
+    );
+  }
+
+  for (const m of seed.messages) {
+    await client.query(
+      `insert into public.messages (id, conversation_id, sender_id, kind, body, offer_id, created_at)
+       values ($1,$2,$3,$4,$5,$6,$7) on conflict (id) do nothing`,
+      [m.id, m.conversationId, m.senderId, m.kind, m.body, m.offerId, m.createdAt]
+    );
+  }
+
+  for (const rv of seed.sellerReviews) {
+    await client.query(
+      `insert into public.seller_reviews (
+        id, seller_id, reviewer_id, conversation_id, listing_id, rating, comment, seller_reply, created_at, updated_at
+      ) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) on conflict (id) do nothing`,
+      [
+        rv.id,
+        rv.sellerId,
+        rv.reviewerId,
+        rv.conversationId,
+        rv.listingId,
+        rv.rating,
+        rv.comment,
+        rv.sellerReply,
+        rv.createdAt,
+        rv.updatedAt,
+      ]
+    );
+  }
 }
 
 export async function ensurePostgresReady(): Promise<Pool> {
@@ -259,6 +322,8 @@ function mapProfile(r: DbRow): Profile {
     businessSlug: r.business_slug,
     businessBio: r.business_bio,
     openingHours: r.opening_hours,
+    websiteUrl: r.website_url ?? null,
+    instagramHandle: r.instagram_handle ?? null,
     state: r.state,
     city: r.city,
     area: r.area,
@@ -266,14 +331,27 @@ function mapProfile(r: DbRow): Profile {
     phoneVerified: Boolean(r.phone_verified),
     emailVerified: Boolean(r.email_verified),
     idVerified: Boolean(r.id_verified),
+    externalVerified: Boolean(r.external_verified),
+    externalVerifiedAt: r.external_verified_at ? new Date(r.external_verified_at).toISOString() : null,
+    externalVerificationRef: r.external_verification_ref ?? null,
     isAdmin: Boolean(r.is_admin),
     isSuspended: Boolean(r.is_suspended),
     suspensionReason: r.suspension_reason,
+    lastActiveAt: r.last_active_at ? new Date(r.last_active_at).toISOString() : new Date(r.created_at).toISOString(),
     createdAt: new Date(r.created_at).toISOString(),
   };
 }
 
-function mapPublicSeller(r: DbRow, includePhone = false): PublicSellerProfile {
+function mapPublicSeller(
+  r: DbRow,
+  includePhone = false,
+  metrics?: {
+    avgRating: number | null;
+    reviewCount: number;
+    responseRatePct: number | null;
+    avgResponseMinutes: number | null;
+  }
+): PublicSellerProfile {
   return {
     id: r.id,
     fullName: r.full_name,
@@ -282,6 +360,8 @@ function mapPublicSeller(r: DbRow, includePhone = false): PublicSellerProfile {
     businessSlug: r.business_slug,
     businessBio: r.business_bio,
     openingHours: r.opening_hours,
+    websiteUrl: r.website_url ?? null,
+    instagramHandle: r.instagram_handle ?? null,
     state: r.state,
     city: r.city,
     area: r.area,
@@ -289,7 +369,13 @@ function mapPublicSeller(r: DbRow, includePhone = false): PublicSellerProfile {
     phoneVerified: Boolean(r.phone_verified),
     emailVerified: Boolean(r.email_verified),
     idVerified: Boolean(r.id_verified),
+    externalVerified: Boolean(r.external_verified),
     isSuspended: Boolean(r.is_suspended),
+    lastActiveAt: r.last_active_at ? new Date(r.last_active_at).toISOString() : new Date(r.created_at).toISOString(),
+    avgRating: metrics?.avgRating ?? null,
+    reviewCount: metrics?.reviewCount ?? 0,
+    responseRatePct: metrics?.responseRatePct ?? null,
+    avgResponseMinutes: metrics?.avgResponseMinutes ?? null,
     createdAt: new Date(r.created_at).toISOString(),
     phoneE164: includePhone || r.phone_public ? r.phone_e164 : null,
   };
@@ -305,6 +391,7 @@ function mapListing(r: DbRow): Listing {
     condition: r.condition,
     priceNgn: Number(r.price_ngn),
     previousPriceNgn: r.previous_price_ngn !== null ? Number(r.previous_price_ngn) : null,
+    minOfferNgn: r.min_offer_ngn !== null && r.min_offer_ngn !== undefined ? Number(r.min_offer_ngn) : null,
     isNegotiable: Boolean(r.is_negotiable),
     state: r.state,
     city: r.city,
@@ -312,6 +399,7 @@ function mapListing(r: DbRow): Listing {
     attributes: (r.attributes ?? {}) as Record<string, string | number | boolean | null>,
     photos: (r.photos ?? []) as ListingPhoto[],
     status: r.status,
+    moderationNote: r.moderation_note ?? null,
     viewsCount: Number(r.views_count),
     savesCount: Number(r.saves_count),
     enquiriesCount: Number(r.enquiries_count),
@@ -342,6 +430,9 @@ function mapSavedSearch(r: DbRow): SavedSearch {
 }
 
 function mapOffer(r: DbRow): Offer {
+  const expiresAt = r.expires_at ? new Date(r.expires_at).toISOString() : null;
+  const expired =
+    r.status === 'pending' && expiresAt && new Date(expiresAt).getTime() < Date.now();
   return {
     id: r.id,
     conversationId: r.conversation_id,
@@ -351,8 +442,9 @@ function mapOffer(r: DbRow): Offer {
     amountNgn: Number(r.amount_ngn),
     proposedBy: r.proposed_by,
     note: r.note,
-    status: r.status,
+    status: expired ? 'expired' : r.status,
     parentOfferId: r.parent_offer_id,
+    expiresAt,
     createdAt: new Date(r.created_at).toISOString(),
     updatedAt: new Date(r.updated_at).toISOString(),
   };
@@ -472,6 +564,60 @@ async function triggerPriceDropAlerts(
   }
 }
 
+async function fetchSellerMetricsMapPg(pool: Pool, sellerIds: string[]) {
+  const uniqueIds = Array.from(new Set(sellerIds.filter(Boolean)));
+  const result = new Map<
+    string,
+    {
+      avgRating: number | null;
+      reviewCount: number;
+      responseRatePct: number | null;
+      avgResponseMinutes: number | null;
+    }
+  >();
+  if (uniqueIds.length === 0) return result;
+
+  const [revRes, convRes] = await Promise.all([
+    pool.query<{ seller_id: string; rating: number }>(
+      'select seller_id, rating from public.seller_reviews where seller_id = any($1::text[])',
+      [uniqueIds]
+    ),
+    pool.query<{ id: string; seller_id: string; buyer_id: string; created_at: Date }>(
+      'select id, seller_id, buyer_id, created_at from public.conversations where seller_id = any($1::text[])',
+      [uniqueIds]
+    ),
+  ]);
+
+  const convIds = convRes.rows.map((c) => c.id);
+  const msgRows =
+    convIds.length > 0
+      ? (
+          await pool.query<{ conversation_id: string; sender_id: string; created_at: Date }>(
+            'select conversation_id, sender_id, created_at from public.messages where conversation_id = any($1::text[])',
+            [convIds]
+          )
+        ).rows
+      : [];
+
+  const reviews = revRes.rows.map((r) => ({ sellerId: r.seller_id, rating: Number(r.rating) }));
+  const convs = convRes.rows.map((c) => ({
+    id: c.id,
+    sellerId: c.seller_id,
+    buyerId: c.buyer_id,
+    createdAt: new Date(c.created_at).toISOString(),
+  }));
+  const msgs = msgRows.map((m) => ({
+    conversationId: m.conversation_id,
+    senderId: m.sender_id,
+    createdAt: new Date(m.created_at).toISOString(),
+  }));
+
+  for (const id of uniqueIds) {
+    result.set(id, computeSellerMetrics(id, reviews, convs, msgs));
+  }
+  return result;
+}
+
 async function buildConversationDetailPg(
   pool: Pool,
   conversationId: string,
@@ -486,24 +632,26 @@ async function buildConversationDetailPg(
     throw new AppError('You do not have permission to view this conversation.', 403);
   }
 
-  const [listingRes, buyerRes, sellerRes, msgRes, offerRes, blockRes] = await Promise.all([
-    pool.query('select * from public.listings where id = $1', [cRow.listing_id]),
-    pool.query('select * from public.profiles where id = $1', [cRow.buyer_id]),
-    pool.query('select * from public.profiles where id = $1', [cRow.seller_id]),
-    pool.query(
-      'select * from public.messages where conversation_id = $1 order by created_at asc',
-      [cRow.id]
-    ),
-    pool.query(
-      'select * from public.offers where conversation_id = $1 order by created_at asc',
-      [cRow.id]
-    ),
-    pool.query(
-      `select blocker_id, blocked_id from public.blocks
-       where (blocker_id = $1 and blocked_id = $2) or (blocker_id = $2 and blocked_id = $1)`,
-      [cRow.buyer_id, cRow.seller_id]
-    ),
-  ]);
+  const [listingRes, buyerRes, sellerRes, msgRes, offerRes, blockRes, metricsMap] =
+    await Promise.all([
+      pool.query('select * from public.listings where id = $1', [cRow.listing_id]),
+      pool.query('select * from public.profiles where id = $1', [cRow.buyer_id]),
+      pool.query('select * from public.profiles where id = $1', [cRow.seller_id]),
+      pool.query(
+        'select * from public.messages where conversation_id = $1 order by created_at asc',
+        [cRow.id]
+      ),
+      pool.query(
+        'select * from public.offers where conversation_id = $1 order by created_at asc',
+        [cRow.id]
+      ),
+      pool.query(
+        `select blocker_id, blocked_id from public.blocks
+         where (blocker_id = $1 and blocked_id = $2) or (blocker_id = $2 and blocked_id = $1)`,
+        [cRow.buyer_id, cRow.seller_id]
+      ),
+      fetchSellerMetricsMapPg(pool, [cRow.seller_id]),
+    ]);
 
   if (!listingRes.rows[0] || !buyerRes.rows[0] || !sellerRes.rows[0]) return null;
   const otherId = cRow.buyer_id === viewerId ? cRow.seller_id : cRow.buyer_id;
@@ -523,7 +671,11 @@ async function buildConversationDetailPg(
     conversation,
     listing: mapListing(listingRes.rows[0]),
     buyer: mapPublicSeller(buyerRes.rows[0], false),
-    seller: mapPublicSeller(sellerRes.rows[0], Boolean(cRow.share_seller_phone)),
+    seller: mapPublicSeller(
+      sellerRes.rows[0],
+      Boolean(cRow.share_seller_phone),
+      metricsMap.get(cRow.seller_id)
+    ),
     messages: msgRes.rows.map(mapMessage),
     offers: offerRes.rows.map(mapOffer),
     blockedByMe: blockRes.rows.some((b) => b.blocker_id === viewerId && b.blocked_id === otherId),
@@ -558,10 +710,14 @@ export const postgresStore = {
       throw new AppError('Password must be at least 6 characters.', 400);
     }
 
-    const dup = await pool.query('select 1 from public.profiles where lower(email) = $1', [
-      emailNorm,
-    ]);
+    const dup = await pool.query(
+      'select is_suspended from public.profiles where lower(email) = $1',
+      [emailNorm]
+    );
     if (dup.rowCount && dup.rowCount > 0) {
+      if (dup.rows[0].is_suspended) {
+        throw new AppError('This email belongs to a suspended account and cannot be reused.', 403);
+      }
       throw new AppError('An account with this email already exists.', 409);
     }
 
@@ -573,6 +729,16 @@ export const postgresStore = {
           'Enter a valid Nigerian +234 phone number (e.g. +2348031234567 or 08031234567).',
           400
         );
+      }
+      const phoneDup = await pool.query(
+        'select is_suspended from public.profiles where phone_e164 = $1',
+        [phoneE164]
+      );
+      if (phoneDup.rowCount && phoneDup.rowCount > 0) {
+        if (phoneDup.rows[0].is_suspended) {
+          throw new AppError('This +234 phone number is associated with a suspended account.', 403);
+        }
+        throw new AppError('An account with this +234 phone number already exists.', 409);
       }
     }
 
@@ -644,6 +810,9 @@ export const postgresStore = {
         403
       );
     }
+    await pool.query('update public.profiles set last_active_at = now() where id = $1', [
+      profile.id,
+    ]);
     return profile;
   },
 
@@ -686,6 +855,8 @@ export const postgresStore = {
       businessName?: string | null;
       businessBio?: string | null;
       openingHours?: string | null;
+      websiteUrl?: string | null;
+      instagramHandle?: string | null;
     }
   ): Promise<Profile> {
     const pool = await ensurePostgresReady();
@@ -700,6 +871,13 @@ export const postgresStore = {
       } else {
         const parsed = normalizeNigerianPhone(updates.phone.trim());
         if (!parsed) throw new AppError('Invalid Nigerian +234 phone number.', 400);
+        const phoneClash = await pool.query(
+          'select 1 from public.profiles where phone_e164 = $1 and id <> $2',
+          [parsed, current.id]
+        );
+        if (phoneClash.rowCount && phoneClash.rowCount > 0) {
+          throw new AppError('This +234 phone number is already linked to another account.', 409);
+        }
         if (parsed !== current.phoneE164) {
           nextPhone = parsed;
           nextPhoneVerified = false;
@@ -741,6 +919,9 @@ export const postgresStore = {
         business_slug = $11,
         business_bio = $12,
         opening_hours = $13,
+        website_url = $14,
+        instagram_handle = $15,
+        last_active_at = now(),
         updated_at = now()
        where id = $1 returning *`,
       [
@@ -761,9 +942,83 @@ export const postgresStore = {
         updates.openingHours !== undefined
           ? updates.openingHours?.trim() || null
           : current.openingHours,
+        updates.websiteUrl !== undefined ? updates.websiteUrl?.trim() || null : current.websiteUrl,
+        updates.instagramHandle !== undefined
+          ? updates.instagramHandle?.trim() || null
+          : current.instagramHandle,
       ]
     );
     return mapProfile(rows[0]);
+  },
+
+  async setExternalVerificationStatus(input: {
+    userId?: string;
+    email?: string;
+    phone?: string;
+    verified: boolean;
+    referenceId: string;
+    actorId?: string | null;
+  }): Promise<Profile> {
+    const pool = await ensurePostgresReady();
+    const normPhone = input.phone ? normalizeNigerianPhone(input.phone) : null;
+    const { rows } = await pool.query(
+      `select * from public.profiles
+       where ($1::text is not null and id = $1)
+          or ($2::text is not null and lower(email) = lower($2))
+          or ($3::text is not null and phone_e164 = $3)
+       limit 1`,
+      [input.userId ?? null, input.email?.trim() ?? null, normPhone]
+    );
+    if (!rows[0]) throw new AppError('User not found for external verification.', 404);
+    const targetId = rows[0].id as string;
+
+    const updated = await pool.query(
+      `update public.profiles set
+        external_verified = $2,
+        external_verified_at = case when $2 then now() else null end,
+        external_verification_ref = $3,
+        updated_at = now()
+       where id = $1 returning *`,
+      [targetId, input.verified, input.referenceId]
+    );
+
+    let actorId = input.actorId ?? null;
+    if (!actorId) {
+      const adm = await pool.query(
+        'select id from public.profiles where is_admin = true order by created_at asc limit 1'
+      );
+      actorId = (adm.rows[0]?.id as string | undefined) ?? null;
+    }
+    if (actorId) {
+      await pool.query(
+        `insert into public.moderation_audit_logs (
+          id, actor_id, action, target_user_id, reason, metadata
+        ) values ($1,$2,$3,$4,$5,$6)`,
+        [
+          `aud-${crypto.randomUUID().slice(0, 8)}`,
+          actorId,
+          input.verified ? 'external_verify' : 'external_revoke',
+          targetId,
+          `External verification ${input.verified ? 'granted' : 'revoked'} (ref: ${input.referenceId})`,
+          JSON.stringify({ referenceId: input.referenceId }),
+        ]
+      );
+    }
+
+    await pool.query(
+      `insert into public.alerts (id, user_id, type, title, body)
+       values ($1,$2,'moderation',$3,$4)`,
+      [
+        `alt-${crypto.randomUUID().slice(0, 8)}`,
+        targetId,
+        input.verified ? 'External Verified Badge Awarded' : 'External Verification Revoked',
+        input.verified
+          ? `Your account passed independent partner verification (Ref: ${input.referenceId}).`
+          : `Your external verification badge was revoked (Ref: ${input.referenceId}).`,
+      ]
+    );
+
+    return mapProfile(updated.rows[0]);
   },
 
   async requestVerificationChallenge(
@@ -887,6 +1142,11 @@ export const postgresStore = {
             ? 30 * 86_400_000
             : null;
 
+    const metricsMap = await fetchSellerMetricsMapPg(
+      pool,
+      rows.map((r) => r.seller_id as string)
+    );
+
     const filtered: ListingWithSeller[] = [];
     for (const row of rows) {
       const l = mapListing(row);
@@ -911,7 +1171,7 @@ export const postgresStore = {
 
       filtered.push({
         ...l,
-        seller: mapPublicSeller(row.seller_row),
+        seller: mapPublicSeller(row.seller_row, false, metricsMap.get(l.sellerId)),
         isSaved: savedSet.has(l.id),
       });
     }
@@ -919,16 +1179,13 @@ export const postgresStore = {
     const sortMode = params.sort ?? 'newest';
     filtered.sort((a, b) => {
       if (sortMode === 'newest') {
-        const aProm = a.isPromoted && (!a.promotedUntil || new Date(a.promotedUntil).getTime() > now);
-        const bProm = b.isPromoted && (!b.promotedUntil || new Date(b.promotedUntil).getTime() > now);
-        if (aProm !== bProm) return aProm ? -1 : 1;
         return new Date(b.renewedAt).getTime() - new Date(a.renewedAt).getTime();
       }
       if (sortMode === 'price_asc') return a.priceNgn - b.priceNgn;
       return b.priceNgn - a.priceNgn;
     });
 
-    return filtered;
+    return sortMode === 'newest' ? applySponsoredSlotCap(filtered, 2) : filtered;
   },
 
   async getListingById(
@@ -956,7 +1213,12 @@ export const postgresStore = {
       isAdmin = Boolean(vRes.rows[0]?.is_admin);
     }
     const isOwnerOrAdmin = Boolean(viewerId && (viewerId === listing.sellerId || isAdmin));
-    if ((listing.status === 'draft' || listing.status === 'removed') && !isOwnerOrAdmin) {
+    if (
+      (listing.status === 'draft' ||
+        listing.status === 'removed' ||
+        listing.status === 'pending_review') &&
+      !isOwnerOrAdmin
+    ) {
       return null;
     }
     if (row.seller_row.is_suspended && !isOwnerOrAdmin) return null;
@@ -977,9 +1239,11 @@ export const postgresStore = {
       isSaved = Boolean(sRes.rowCount && sRes.rowCount > 0);
     }
 
+    const metricsMap = await fetchSellerMetricsMapPg(pool, [listing.sellerId]);
+
     return {
       ...listing,
-      seller: mapPublicSeller(row.seller_row),
+      seller: mapPublicSeller(row.seller_row, false, metricsMap.get(listing.sellerId)),
       isSaved,
     };
   },
@@ -1001,6 +1265,7 @@ export const postgresStore = {
       category: CategorySlug;
       condition: ListingCondition;
       priceNgn: number;
+      minOfferNgn?: number | null;
       isNegotiable: boolean;
       state: string;
       city: string;
@@ -1015,6 +1280,24 @@ export const postgresStore = {
     const user = await requireActiveUser(pool, userId);
     await enforcePgRateLimit(pool, user.id, 'create_listing');
 
+    const recentRes = await pool.query<{ title: string }>(
+      `select title from public.listings
+       where seller_id = $1 and city = $2 and status not in ('draft', 'removed')
+         and created_at > now() - interval '24 hours'`,
+      [user.id, input.city]
+    );
+
+    const { resolvedStatus, moderationNote } = evaluateListingPublishGuard({
+      category: input.category,
+      priceNgn: Math.round(input.priceNgn),
+      title: input.title,
+      sellerPhoneVerified: user.phoneVerified,
+      sellerExternalVerified: user.externalVerified,
+      sellerIsAdmin: user.isAdmin,
+      recentSameCityTitles: recentRes.rows.map((r) => r.title),
+      requestedStatus: input.status,
+    });
+
     // Only admins can activate sponsored placements directly without a configured payment step
     const allowPromoted = Boolean(input.isPromoted && user.isAdmin);
     const id = `lst-${crypto.randomUUID().slice(0, 8)}`;
@@ -1022,12 +1305,16 @@ export const postgresStore = {
     const promotedUntil = allowPromoted
       ? new Date(Date.now() + 7 * 86_400_000).toISOString()
       : null;
+    const minOffer =
+      input.isNegotiable && input.minOfferNgn && input.minOfferNgn > 0
+        ? Math.min(Math.round(input.minOfferNgn), Math.round(input.priceNgn))
+        : null;
 
     const { rows } = await pool.query(
       `insert into public.listings (
-        id, seller_id, title, description, category, condition, price_ngn, is_negotiable,
-        state, city, area, attributes, photos, status, is_promoted, promoted_until
-      ) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) returning *`,
+        id, seller_id, title, description, category, condition, price_ngn, min_offer_ngn, is_negotiable,
+        state, city, area, attributes, photos, status, moderation_note, is_promoted, promoted_until
+      ) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18) returning *`,
       [
         id,
         user.id,
@@ -1036,17 +1323,20 @@ export const postgresStore = {
         input.category,
         input.condition,
         Math.round(input.priceNgn),
+        minOffer,
         input.isNegotiable,
         input.state,
         input.city,
         input.area.trim(),
         JSON.stringify(input.attributes ?? {}),
         JSON.stringify(photos),
-        input.status,
+        resolvedStatus,
+        moderationNote,
         allowPromoted,
         promotedUntil,
       ]
     );
+    await pool.query('update public.profiles set last_active_at = now() where id = $1', [user.id]);
 
     const created = mapListing(rows[0]);
     if (created.status === 'active') {
@@ -1064,6 +1354,7 @@ export const postgresStore = {
       category: CategorySlug;
       condition: ListingCondition;
       priceNgn: number;
+      minOfferNgn: number | null;
       isNegotiable: boolean;
       state: string;
       city: string;
@@ -1103,7 +1394,31 @@ export const postgresStore = {
       nextPrevPrice = current.priceNgn;
     }
 
-    const nextStatus = updates.status ?? current.status;
+    const nextNegotiable = updates.isNegotiable ?? current.isNegotiable;
+    const nextMinOffer =
+      updates.minOfferNgn !== undefined
+        ? nextNegotiable && updates.minOfferNgn && updates.minOfferNgn > 0
+          ? Math.min(Math.round(updates.minOfferNgn), nextPrice)
+          : null
+        : current.minOfferNgn;
+
+    let nextStatus = updates.status ?? current.status;
+    let nextModNote = current.moderationNote ?? null;
+    if (updates.status === 'active' && current.status !== 'active') {
+      const evaluated = evaluateListingPublishGuard({
+        category: updates.category ?? current.category,
+        priceNgn: nextPrice,
+        title: updates.title ?? current.title,
+        sellerPhoneVerified: user.phoneVerified,
+        sellerExternalVerified: user.externalVerified,
+        sellerIsAdmin: user.isAdmin,
+        recentSameCityTitles: [],
+        requestedStatus: 'active',
+      });
+      nextStatus = evaluated.resolvedStatus;
+      nextModNote = evaluated.moderationNote;
+    }
+
     const becameActive = current.status !== 'active' && nextStatus === 'active';
     const nextRenewedAt =
       updates.renew || becameActive ? new Date().toISOString() : current.renewedAt;
@@ -1123,16 +1438,18 @@ export const postgresStore = {
         condition = $5,
         price_ngn = $6,
         previous_price_ngn = $7,
-        is_negotiable = $8,
-        state = $9,
-        city = $10,
-        area = $11,
-        attributes = $12,
-        photos = $13,
-        status = $14,
-        is_promoted = $15,
-        promoted_until = $16,
-        renewed_at = $17,
+        min_offer_ngn = $8,
+        is_negotiable = $9,
+        state = $10,
+        city = $11,
+        area = $12,
+        attributes = $13,
+        photos = $14,
+        status = $15,
+        moderation_note = $16,
+        is_promoted = $17,
+        promoted_until = $18,
+        renewed_at = $19,
         updated_at = now()
        where id = $1 returning *`,
       [
@@ -1143,7 +1460,8 @@ export const postgresStore = {
         updates.condition ?? current.condition,
         nextPrice,
         nextPrevPrice,
-        updates.isNegotiable ?? current.isNegotiable,
+        nextMinOffer,
+        nextNegotiable,
         updates.state ?? current.state,
         updates.city ?? current.city,
         updates.area !== undefined ? updates.area.trim() : current.area,
@@ -1154,6 +1472,7 @@ export const postgresStore = {
             : current.photos
         ),
         nextStatus,
+        nextModNote,
         nextPromoted,
         nextPromotedUntil,
         nextRenewedAt,
@@ -1371,11 +1690,29 @@ export const postgresStore = {
     const buyer = await requireActiveUser(pool, userId);
     const lRes = await pool.query('select * from public.listings where id = $1', [input.listingId]);
     const listingRow = lRes.rows[0];
-    if (!listingRow || listingRow.status === 'draft' || listingRow.status === 'removed') {
+    if (
+      !listingRow ||
+      listingRow.status === 'draft' ||
+      listingRow.status === 'removed' ||
+      listingRow.status === 'pending_review'
+    ) {
       throw new AppError('Listing is not available.', 404);
     }
     if (listingRow.seller_id === buyer.id) {
       throw new AppError('You cannot start a buyer enquiry on your own listing.', 400);
+    }
+    if (input.offerAmountNgn && input.offerAmountNgn > 0) {
+      if (!listingRow.is_negotiable) {
+        throw new AppError('Seller marked this listing as firm price (non-negotiable).', 400);
+      }
+      if (listingRow.min_offer_ngn && input.offerAmountNgn < Number(listingRow.min_offer_ngn)) {
+        throw new AppError(
+          `Offer is below the seller's minimum acceptable price (${formatNaira(
+            Number(listingRow.min_offer_ngn)
+          )}).`,
+          400
+        );
+      }
     }
     const sRes = await pool.query('select is_suspended from public.profiles where id = $1', [
       listingRow.seller_id,
@@ -1469,11 +1806,12 @@ export const postgresStore = {
     const offerId = `off-${crypto.randomUUID().slice(0, 8)}`;
     const rounded = Math.round(amountNgn);
     const trimmedNote = note?.trim() || null;
+    const expiresAt = new Date(Date.now() + 48 * 3600_000).toISOString();
 
     await pool.query(
       `insert into public.offers (
-        id, conversation_id, listing_id, buyer_id, seller_id, amount_ngn, proposed_by, note, status, parent_offer_id
-      ) values ($1,$2,$3,$4,$5,$6,$7,$8,'pending',$9)`,
+        id, conversation_id, listing_id, buyer_id, seller_id, amount_ngn, proposed_by, note, status, parent_offer_id, expires_at
+      ) values ($1,$2,$3,$4,$5,$6,$7,$8,'pending',$9,$10)`,
       [
         offerId,
         conversationId,
@@ -1484,6 +1822,7 @@ export const postgresStore = {
         proposedBy,
         trimmedNote,
         parentOfferId ?? null,
+        expiresAt,
       ]
     );
 
@@ -1551,6 +1890,9 @@ export const postgresStore = {
     await pool.query('update public.conversations set last_message_at = now() where id = $1', [
       conv.id,
     ]);
+    await pool.query('update public.profiles set last_active_at = now() where id = $1', [
+      sender.id,
+    ]);
     return (await buildConversationDetailPg(pool, conv.id, sender.id))!;
   },
 
@@ -1608,6 +1950,22 @@ export const postgresStore = {
     if (!Number.isFinite(amountNgn) || amountNgn <= 0) {
       throw new AppError('Offer amount must be greater than ₦0.', 400);
     }
+    const lRes = await pool.query(
+      'select is_negotiable, min_offer_ngn from public.listings where id = $1',
+      [conv.listing_id]
+    );
+    const lRow = lRes.rows[0];
+    if (lRow && !lRow.is_negotiable) {
+      throw new AppError('Seller marked this listing as firm price (non-negotiable).', 400);
+    }
+    if (lRow?.min_offer_ngn && actor.id === conv.buyer_id && amountNgn < Number(lRow.min_offer_ngn)) {
+      throw new AppError(
+        `Offer is below the seller's minimum acceptable price (${formatNaira(
+          Number(lRow.min_offer_ngn)
+        )}).`,
+        400
+      );
+    }
 
     const otherId = conv.buyer_id === actor.id ? conv.seller_id : conv.buyer_id;
     const blk = await pool.query(
@@ -1650,6 +2008,12 @@ export const postgresStore = {
     }
     if (offer.status !== 'pending') {
       throw new AppError('Only pending offers can be updated.', 400);
+    }
+    if (offer.expires_at && new Date(offer.expires_at).getTime() < Date.now()) {
+      await pool.query(`update public.offers set status = 'expired', updated_at = now() where id = $1`, [
+        offer.id,
+      ]);
+      throw new AppError('This offer has expired after 48 hours. Send a fresh offer.', 400);
     }
 
     const actorSide: 'buyer' | 'seller' = actor.id === offer.buyer_id ? 'buyer' : 'seller';
@@ -1816,7 +2180,7 @@ export const postgresStore = {
     const pool = await ensurePostgresReady();
     await requireAdminUser(pool, userId);
 
-    const [repRes, audRes, statsRes] = await Promise.all([
+    const [repRes, pendRes, aplRes, audRes, statsRes] = await Promise.all([
       pool.query(
         `select r.*,
                 rep.full_name as reporter_name,
@@ -1830,6 +2194,19 @@ export const postgresStore = {
          order by r.created_at desc`
       ),
       pool.query(
+        `select l.*, p.full_name as seller_name
+         from public.listings l
+         join public.profiles p on p.id = l.seller_id
+         where l.status = 'pending_review'
+         order by l.created_at desc`
+      ),
+      pool.query(
+        `select a.*, p.full_name as user_name
+         from public.moderation_appeals a
+         join public.profiles p on p.id = a.user_id
+         order by a.created_at desc`
+      ),
+      pool.query(
         `select a.*, act.full_name as actor_name
          from public.moderation_audit_logs a
          left join public.profiles act on act.id = a.actor_id
@@ -1838,6 +2215,8 @@ export const postgresStore = {
       pool.query(`
         select
           (select count(*)::int from public.reports where status = 'open') as open_reports,
+          (select count(*)::int from public.listings where status = 'pending_review') as pending_reviews,
+          (select count(*)::int from public.moderation_appeals where status = 'open') as open_appeals,
           (select count(*)::int from public.listings) as total_listings,
           (select count(*)::int from public.listings where status = 'removed') as removed_listings,
           (select count(*)::int from public.profiles where is_suspended = true) as suspended_accounts
@@ -1864,6 +2243,22 @@ export const postgresStore = {
         targetUserName: r.target_user_name ?? null,
         targetUserSuspended: Boolean(r.target_user_suspended),
       })),
+      pendingListings: pendRes.rows.map((l) => ({
+        ...mapListing(l),
+        sellerName: l.seller_name ?? 'Unknown',
+      })),
+      appeals: aplRes.rows.map((a) => ({
+        id: a.id,
+        userId: a.user_id,
+        userName: a.user_name ?? 'Unknown',
+        listingId: a.listing_id,
+        reason: a.reason,
+        message: a.message,
+        status: a.status,
+        adminNote: a.admin_note,
+        createdAt: new Date(a.created_at).toISOString(),
+        updatedAt: new Date(a.updated_at).toISOString(),
+      })) as ModerationAppeal[],
       auditLogs: audRes.rows.map((log) => ({
         id: log.id,
         actorId: log.actor_id,
@@ -1878,6 +2273,8 @@ export const postgresStore = {
       })) as Array<ModerationAuditLog & { actorName: string }>,
       stats: {
         openReports: Number(statsRes.rows[0]?.open_reports ?? 0),
+        pendingReviews: Number(statsRes.rows[0]?.pending_reviews ?? 0),
+        openAppeals: Number(statsRes.rows[0]?.open_appeals ?? 0),
         totalListings: Number(statsRes.rows[0]?.total_listings ?? 0),
         removedListings: Number(statsRes.rows[0]?.removed_listings ?? 0),
         suspendedAccounts: Number(statsRes.rows[0]?.suspended_accounts ?? 0),
@@ -1891,13 +2288,19 @@ export const postgresStore = {
       action:
         | 'remove_listing'
         | 'restore_listing'
+        | 'approve_listing'
         | 'suspend_account'
         | 'unsuspend_account'
         | 'resolve_report'
         | 'dismiss_report'
         | 'promote_listing'
-        | 'unpromote_listing';
+        | 'unpromote_listing'
+        | 'external_verify'
+        | 'external_revoke'
+        | 'resolve_appeal';
       reportId?: string | null;
+      appealId?: string | null;
+      appealDecision?: 'approved' | 'rejected';
       targetListingId?: string | null;
       targetUserId?: string | null;
       reason: string;
@@ -1906,13 +2309,64 @@ export const postgresStore = {
     const pool = await ensurePostgresReady();
     const admin = await requireAdminUser(pool, userId);
 
-    if ((input.action === 'remove_listing' || input.action === 'restore_listing') && input.targetListingId) {
+    if (
+      (input.action === 'remove_listing' ||
+        input.action === 'restore_listing' ||
+        input.action === 'approve_listing') &&
+      input.targetListingId
+    ) {
       const nextStatus = input.action === 'remove_listing' ? 'removed' : 'active';
       const res = await pool.query(
-        'update public.listings set status = $2, updated_at = now() where id = $1',
-        [input.targetListingId, nextStatus]
+        `update public.listings
+         set status = $2,
+             moderation_note = case when $3 then null else moderation_note end,
+             renewed_at = case when $2 = 'active' then now() else renewed_at end,
+             updated_at = now()
+         where id = $1 returning *`,
+        [input.targetListingId, nextStatus, input.action === 'approve_listing']
       );
       if (res.rowCount === 0) throw new AppError('Target listing not found.', 404);
+      if (nextStatus === 'active') {
+        await triggerSavedSearchAlerts(pool, mapListing(res.rows[0]));
+      }
+    }
+
+    if (
+      (input.action === 'external_verify' || input.action === 'external_revoke') &&
+      input.targetUserId
+    ) {
+      await this.setExternalVerificationStatus({
+        userId: input.targetUserId,
+        verified: input.action === 'external_verify',
+        referenceId: `ADMIN-${admin.id}-${Date.now()}`,
+        actorId: admin.id,
+      });
+      return;
+    }
+
+    if (input.action === 'resolve_appeal' && input.appealId) {
+      const aRes = await pool.query('select * from public.moderation_appeals where id = $1', [
+        input.appealId,
+      ]);
+      const appeal = aRes.rows[0];
+      if (!appeal) throw new AppError('Appeal not found.', 404);
+      const decision = input.appealDecision ?? 'approved';
+      await pool.query(
+        'update public.moderation_appeals set status = $2, admin_note = $3, updated_at = now() where id = $1',
+        [appeal.id, decision, input.reason]
+      );
+      if (decision === 'approved') {
+        await pool.query(
+          'update public.profiles set is_suspended = false, suspension_reason = null, updated_at = now() where id = $1',
+          [appeal.user_id]
+        );
+        if (appeal.listing_id) {
+          await pool.query(
+            `update public.listings set status = 'active', moderation_note = null, updated_at = now() where id = $1`,
+            [appeal.listing_id]
+          );
+        }
+      }
     }
 
     if ((input.action === 'promote_listing' || input.action === 'unpromote_listing') && input.targetListingId) {
@@ -2178,15 +2632,21 @@ export const postgresStore = {
       [slugOrId]
     );
     if (!rows[0]) return null;
-    const seller = mapPublicSeller(rows[0]);
-    const listings = await this.searchListings({
-      sellerId: seller.id,
-      includeStatuses: ['active', 'reserved', 'sold'],
-      viewerId,
-    });
+    const sellerId = rows[0].id as string;
+    const [metricsMap, listings, reviews] = await Promise.all([
+      fetchSellerMetricsMapPg(pool, [sellerId]),
+      this.searchListings({
+        sellerId,
+        includeStatuses: ['active', 'reserved', 'sold'],
+        viewerId,
+      }),
+      this.listSellerReviews(sellerId),
+    ]);
+    const seller = mapPublicSeller(rows[0], false, metricsMap.get(sellerId));
     return {
       seller,
       listings,
+      reviews,
       stats: {
         activeCount: listings.filter((l) => l.status === 'active').length,
         soldCount: listings.filter((l) => l.status === 'sold').length,
@@ -2194,5 +2654,316 @@ export const postgresStore = {
         totalViews: listings.reduce((sum, l) => sum + l.viewsCount, 0),
       },
     };
+  },
+
+  async listSellerReviews(sellerId: string): Promise<SellerReview[]> {
+    const pool = await ensurePostgresReady();
+    const { rows } = await pool.query(
+      `select sr.*, p.full_name as reviewer_name, l.title as listing_title
+       from public.seller_reviews sr
+       join public.profiles p on p.id = sr.reviewer_id
+       left join public.listings l on l.id = sr.listing_id
+       where sr.seller_id = $1
+       order by sr.created_at desc`,
+      [sellerId]
+    );
+    return rows.map((r) => ({
+      id: r.id,
+      sellerId: r.seller_id,
+      reviewerId: r.reviewer_id,
+      reviewerName: r.reviewer_name,
+      conversationId: r.conversation_id,
+      listingId: r.listing_id,
+      listingTitle: r.listing_title ?? 'Listing',
+      rating: Number(r.rating),
+      comment: r.comment,
+      sellerReply: r.seller_reply,
+      createdAt: new Date(r.created_at).toISOString(),
+      updatedAt: new Date(r.updated_at).toISOString(),
+    }));
+  },
+
+  async submitSellerReview(
+    userId: string | null,
+    input: { conversationId: string; rating: number; comment: string }
+  ): Promise<SellerReview> {
+    const pool = await ensurePostgresReady();
+    const reviewer = await requireActiveUser(pool, userId);
+    const cRes = await pool.query('select * from public.conversations where id = $1', [
+      input.conversationId,
+    ]);
+    const conv = cRes.rows[0];
+    if (!conv) throw new AppError('Conversation not found.', 404);
+    if (conv.buyer_id !== reviewer.id) {
+      throw new AppError('Only the buyer in this conversation can leave a seller review.', 403);
+    }
+
+    const [msgCountRes, accRes, lRes] = await Promise.all([
+      pool.query<{ count: string }>(
+        'select count(*)::text as count from public.messages where conversation_id = $1',
+        [conv.id]
+      ),
+      pool.query(
+        `select 1 from public.offers where conversation_id = $1 and status = 'accepted' limit 1`,
+        [conv.id]
+      ),
+      pool.query('select title from public.listings where id = $1', [conv.listing_id]),
+    ]);
+    const msgCount = Number(msgCountRes.rows[0]?.count ?? '0');
+    const hasAccepted = Boolean(accRes.rowCount && accRes.rowCount > 0);
+    if (!hasAccepted && msgCount < 2) {
+      throw new AppError(
+        'Exchange at least 2 messages or accept an offer before reviewing this seller.',
+        400
+      );
+    }
+
+    const rating = Math.min(5, Math.max(1, Math.round(input.rating)));
+    const id = `rev-${crypto.randomUUID().slice(0, 8)}`;
+    const { rows } = await pool.query(
+      `insert into public.seller_reviews (
+        id, seller_id, reviewer_id, conversation_id, listing_id, rating, comment
+      ) values ($1,$2,$3,$4,$5,$6,$7)
+      on conflict (conversation_id, reviewer_id)
+      do update set rating = excluded.rating, comment = excluded.comment, updated_at = now()
+      returning *`,
+      [id, conv.seller_id, reviewer.id, conv.id, conv.listing_id, rating, input.comment.trim()]
+    );
+    const r = rows[0];
+    return {
+      id: r.id,
+      sellerId: r.seller_id,
+      reviewerId: r.reviewer_id,
+      reviewerName: reviewer.fullName,
+      conversationId: r.conversation_id,
+      listingId: r.listing_id,
+      listingTitle: lRes.rows[0]?.title ?? 'Listing',
+      rating: Number(r.rating),
+      comment: r.comment,
+      sellerReply: r.seller_reply,
+      createdAt: new Date(r.created_at).toISOString(),
+      updatedAt: new Date(r.updated_at).toISOString(),
+    };
+  },
+
+  async replyToSellerReview(
+    userId: string | null,
+    reviewId: string,
+    reply: string
+  ): Promise<SellerReview> {
+    const pool = await ensurePostgresReady();
+    const seller = await requireActiveUser(pool, userId);
+    const { rows } = await pool.query('select * from public.seller_reviews where id = $1', [
+      reviewId,
+    ]);
+    if (!rows[0]) throw new AppError('Review not found.', 404);
+    if (rows[0].seller_id !== seller.id) {
+      throw new AppError('You can only reply to reviews on your own profile.', 403);
+    }
+    await pool.query(
+      'update public.seller_reviews set seller_reply = $2, updated_at = now() where id = $1',
+      [reviewId, reply.trim()]
+    );
+    const list = await this.listSellerReviews(seller.id);
+    return list.find((x) => x.id === reviewId)!;
+  },
+
+  async createCallbackRequest(
+    userId: string | null,
+    input: { listingId: string; name: string; phone: string; preferredTime?: string }
+  ): Promise<CallbackRequest> {
+    const pool = await ensurePostgresReady();
+    const lRes = await pool.query('select id, title, seller_id, status from public.listings where id = $1', [
+      input.listingId,
+    ]);
+    const listing = lRes.rows[0];
+    if (!listing || listing.status !== 'active') {
+      throw new AppError('Listing is not active.', 404);
+    }
+    if (userId && userId === listing.seller_id) {
+      throw new AppError('You cannot request a callback on your own listing.', 400);
+    }
+    const phoneE164 = normalizeNigerianPhone(input.phone.trim());
+    if (!phoneE164) {
+      throw new AppError('Enter a valid Nigerian +234 phone number for the callback.', 400);
+    }
+
+    const id = `cb-${crypto.randomUUID().slice(0, 8)}`;
+    const { rows } = await pool.query(
+      `insert into public.callback_requests (
+        id, listing_id, seller_id, requester_id, requester_name, phone_e164, preferred_time
+      ) values ($1,$2,$3,$4,$5,$6,$7) returning *`,
+      [
+        id,
+        listing.id,
+        listing.seller_id,
+        userId,
+        input.name.trim(),
+        phoneE164,
+        input.preferredTime?.trim() || null,
+      ]
+    );
+    await pool.query(
+      `insert into public.alerts (id, user_id, type, title, body, listing_id)
+       values ($1,$2,'callback_request',$3,$4,$5)`,
+      [
+        `alt-${crypto.randomUUID().slice(0, 8)}`,
+        listing.seller_id,
+        `Callback requested for ${listing.title}`,
+        `${input.name.trim()} (${phoneE164}) asked for a call back${input.preferredTime?.trim() ? ` (${input.preferredTime.trim()})` : ''}.`,
+        listing.id,
+      ]
+    );
+    const cb = rows[0];
+    return {
+      id: cb.id,
+      listingId: cb.listing_id,
+      sellerId: cb.seller_id,
+      requesterId: cb.requester_id,
+      requesterName: cb.requester_name,
+      phoneE164: cb.phone_e164,
+      preferredTime: cb.preferred_time,
+      status: cb.status,
+      createdAt: new Date(cb.created_at).toISOString(),
+    };
+  },
+
+  async listSellerCallbackRequests(
+    userId: string | null
+  ): Promise<Array<CallbackRequest & { listingTitle: string }>> {
+    const pool = await ensurePostgresReady();
+    const seller = await requireActiveUser(pool, userId);
+    const { rows } = await pool.query(
+      `select cb.*, l.title as listing_title
+       from public.callback_requests cb
+       left join public.listings l on l.id = cb.listing_id
+       where cb.seller_id = $1
+       order by cb.created_at desc`,
+      [seller.id]
+    );
+    return rows.map((cb) => ({
+      id: cb.id,
+      listingId: cb.listing_id,
+      sellerId: cb.seller_id,
+      requesterId: cb.requester_id,
+      requesterName: cb.requester_name,
+      phoneE164: cb.phone_e164,
+      preferredTime: cb.preferred_time,
+      status: cb.status,
+      createdAt: new Date(cb.created_at).toISOString(),
+      listingTitle: cb.listing_title ?? 'Listing',
+    }));
+  },
+
+  async updateCallbackRequestStatus(
+    userId: string | null,
+    callbackId: string,
+    status: 'called' | 'dismissed'
+  ): Promise<CallbackRequest> {
+    const pool = await ensurePostgresReady();
+    const seller = await requireActiveUser(pool, userId);
+    const { rows } = await pool.query('select * from public.callback_requests where id = $1', [
+      callbackId,
+    ]);
+    if (!rows[0]) throw new AppError('Callback request not found.', 404);
+    if (rows[0].seller_id !== seller.id) throw new AppError('Forbidden.', 403);
+    const updated = await pool.query(
+      'update public.callback_requests set status = $2 where id = $1 returning *',
+      [callbackId, status]
+    );
+    const cb = updated.rows[0];
+    return {
+      id: cb.id,
+      listingId: cb.listing_id,
+      sellerId: cb.seller_id,
+      requesterId: cb.requester_id,
+      requesterName: cb.requester_name,
+      phoneE164: cb.phone_e164,
+      preferredTime: cb.preferred_time,
+      status: cb.status,
+      createdAt: new Date(cb.created_at).toISOString(),
+    };
+  },
+
+  async submitAppeal(
+    userId: string | null,
+    input: {
+      emailOrPhone?: string;
+      password?: string;
+      listingId?: string | null;
+      reason: string;
+      message: string;
+    }
+  ): Promise<ModerationAppeal> {
+    const pool = await ensurePostgresReady();
+    let actorId: string | null = null;
+    let actorName = 'User';
+
+    if (userId) {
+      const u = await pool.query('select id, full_name from public.profiles where id = $1', [
+        userId,
+      ]);
+      if (u.rows[0]) {
+        actorId = u.rows[0].id;
+        actorName = u.rows[0].full_name;
+      }
+    } else if (input.emailOrPhone && input.password) {
+      const raw = input.emailOrPhone.trim();
+      const normPhone = normalizeNigerianPhone(raw);
+      const u = await pool.query(
+        `select id, full_name, password_hash from public.profiles
+         where lower(email) = lower($1) or ($2::text is not null and phone_e164 = $2)
+         limit 1`,
+        [raw, normPhone]
+      );
+      if (u.rows[0] && verifyPassword(input.password, u.rows[0].password_hash)) {
+        actorId = u.rows[0].id;
+        actorName = u.rows[0].full_name;
+      }
+    }
+
+    if (!actorId) {
+      throw new AppError('Sign in or provide your account credentials to submit an appeal.', 401);
+    }
+
+    const id = `apl-${crypto.randomUUID().slice(0, 8)}`;
+    const { rows } = await pool.query(
+      `insert into public.moderation_appeals (id, user_id, listing_id, reason, message)
+       values ($1,$2,$3,$4,$5) returning *`,
+      [id, actorId, input.listingId ?? null, input.reason.trim(), input.message.trim()]
+    );
+    const a = rows[0];
+    return {
+      id: a.id,
+      userId: a.user_id,
+      userName: actorName,
+      listingId: a.listing_id,
+      reason: a.reason,
+      message: a.message,
+      status: a.status,
+      adminNote: a.admin_note,
+      createdAt: new Date(a.created_at).toISOString(),
+      updatedAt: new Date(a.updated_at).toISOString(),
+    };
+  },
+
+  async listMyAppeals(userId: string | null): Promise<ModerationAppeal[]> {
+    const pool = await ensurePostgresReady();
+    if (!userId) throw new AppError('Authentication required.', 401);
+    const { rows } = await pool.query(
+      'select * from public.moderation_appeals where user_id = $1 order by created_at desc',
+      [userId]
+    );
+    return rows.map((a) => ({
+      id: a.id,
+      userId: a.user_id,
+      listingId: a.listing_id,
+      reason: a.reason,
+      message: a.message,
+      status: a.status,
+      adminNote: a.admin_note,
+      createdAt: new Date(a.created_at).toISOString(),
+      updatedAt: new Date(a.updated_at).toISOString(),
+    }));
   },
 };

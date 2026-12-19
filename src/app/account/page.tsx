@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import {
+  Award,
   BadgeCheck,
   Bookmark,
   CheckCircle2,
@@ -10,15 +11,22 @@ import {
   Eye,
   LogOut,
   MessageSquare,
+  PhoneCall,
   PlusCircle,
   RefreshCw,
+  Scale,
   ShieldCheck,
   Store,
   Trash2,
 } from 'lucide-react';
 import { formatMemberSince, formatNaira, formatRelativeTime } from '@/lib/format';
 import { ALL_STATES, formatNigerianPhoneDisplay, getCitiesForState } from '@/lib/nigeria';
-import type { ListingStatus, ListingWithSeller } from '@/lib/types';
+import type {
+  CallbackRequest,
+  ListingStatus,
+  ListingWithSeller,
+  ModerationAppeal,
+} from '@/lib/types';
 import { useAuth } from '@/components/AuthProvider';
 import { VerificationBadges } from '@/components/VerificationBadges';
 
@@ -47,8 +55,10 @@ export default function AccountPage() {
   const [authError, setAuthError] = useState<string | null>(null);
   const [authBusy, setAuthBusy] = useState(false);
 
-  // Seller Dashboard listings
+  // Seller Dashboard listings, callbacks & appeals
   const [myListings, setMyListings] = useState<ListingWithSeller[]>([]);
+  const [callbacks, setCallbacks] = useState<Array<CallbackRequest & { listingTitle: string }>>([]);
+  const [appeals, setAppeals] = useState<ModerationAppeal[]>([]);
   const [loadingListings, setLoadingListings] = useState(false);
 
   // Profile editing
@@ -56,10 +66,17 @@ export default function AccountPage() {
   const [profileBio, setProfileBio] = useState('');
   const [profileHours, setProfileHours] = useState('');
   const [profileBusinessName, setProfileBusinessName] = useState('');
+  const [profileWebsiteUrl, setProfileWebsiteUrl] = useState('');
+  const [profileInstagram, setProfileInstagram] = useState('');
   const [profileAccountType, setProfileAccountType] = useState<'individual' | 'business'>(
     'individual'
   );
   const [profileMsg, setProfileMsg] = useState<string | null>(null);
+
+  // Appeals form
+  const [appealReason, setAppealReason] = useState('Account suspension or listing hold review');
+  const [appealMessage, setAppealMessage] = useState('');
+  const [appealStatus, setAppealStatus] = useState<string | null>(null);
 
   // Verification OTP flow
   const [challenge, setChallenge] = useState<{
@@ -75,10 +92,22 @@ export default function AccountPage() {
     if (!user) return;
     setLoadingListings(true);
     try {
-      const res = await fetch('/api/listings?mine=1', { cache: 'no-store' });
-      if (res.ok) {
-        const data = await res.json();
+      const [listRes, cbRes, aplRes] = await Promise.all([
+        fetch('/api/listings?mine=1', { cache: 'no-store' }),
+        fetch('/api/callbacks', { cache: 'no-store' }),
+        fetch('/api/appeals', { cache: 'no-store' }),
+      ]);
+      if (listRes.ok) {
+        const data = await listRes.json();
         setMyListings(data.listings ?? []);
+      }
+      if (cbRes.ok) {
+        const cbData = await cbRes.json();
+        setCallbacks(cbData.callbacks ?? []);
+      }
+      if (aplRes.ok) {
+        const aplData = await aplRes.json();
+        setAppeals(aplData.appeals ?? []);
       }
     } finally {
       setLoadingListings(false);
@@ -91,6 +120,8 @@ export default function AccountPage() {
       setProfileBio(user.businessBio ?? '');
       setProfileHours(user.openingHours ?? '');
       setProfileBusinessName(user.businessName ?? '');
+      setProfileWebsiteUrl(user.websiteUrl ?? '');
+      setProfileInstagram(user.instagramHandle ?? '');
       setProfileAccountType(user.accountType);
       loadMyListings();
     }
@@ -179,6 +210,8 @@ export default function AccountPage() {
         businessName: profileBusinessName || null,
         businessBio: profileBio || null,
         openingHours: profileHours || null,
+        websiteUrl: profileWebsiteUrl || null,
+        instagramHandle: profileInstagram || null,
       }),
     });
     const data = await res.json();
@@ -234,6 +267,37 @@ export default function AccountPage() {
     await refreshSession();
   }
 
+  async function handleUpdateCallback(callbackId: string, status: 'called' | 'dismissed') {
+    const res = await fetch('/api/callbacks', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ callbackId, status }),
+    });
+    if (res.ok) await loadMyListings();
+  }
+
+  async function handleSubmitAppeal(e: React.FormEvent, includeCredentials = false) {
+    e.preventDefault();
+    setAppealStatus(null);
+    const res = await fetch('/api/appeals', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ...(includeCredentials ? { emailOrPhone, password } : {}),
+        reason: appealReason,
+        message: appealMessage,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      setAppealStatus(data.error || 'Could not submit appeal.');
+      return;
+    }
+    setAppealMessage('');
+    setAppealStatus('Appeal submitted to Marketly moderators.');
+    if (user) await loadMyListings();
+  }
+
   if (authLoading) {
     return <div className="h-48 animate-pulse rounded-3xl bg-white" />;
   }
@@ -265,8 +329,31 @@ export default function AccountPage() {
           </div>
 
           {authError && (
-            <div className="mt-4 rounded-xl border border-red-200 bg-red-50 p-3 text-xs font-semibold text-red-800">
-              {authError}
+            <div className="mt-4 space-y-2 rounded-xl border border-red-200 bg-red-50 p-3 text-xs font-semibold text-red-800">
+              <p>{authError}</p>
+              {authError.toLowerCase().includes('suspended') && (
+                <form
+                  onSubmit={(e) => handleSubmitAppeal(e, true)}
+                  className="mt-2 space-y-2 border-t border-red-200 pt-2 text-ink"
+                >
+                  <p className="font-bold">Appeal Suspension</p>
+                  <textarea
+                    rows={2}
+                    required
+                    value={appealMessage}
+                    onChange={(e) => setAppealMessage(e.target.value)}
+                    placeholder="Explain why your account should be reinstated..."
+                    className="w-full rounded-xl border border-red-200 bg-white p-2 text-xs font-normal"
+                  />
+                  {appealStatus && <p className="text-brand-700">{appealStatus}</p>}
+                  <button
+                    type="submit"
+                    className="rounded-lg bg-ink px-3 py-1.5 text-xs font-semibold text-white"
+                  >
+                    Submit Suspension Appeal
+                  </button>
+                </form>
+              )}
             </div>
           )}
 
@@ -486,6 +573,7 @@ export default function AccountPage() {
             phoneVerified={user.phoneVerified}
             emailVerified={user.emailVerified}
             idVerified={user.idVerified}
+            externalVerified={user.externalVerified}
           />
         </div>
 
@@ -755,6 +843,28 @@ export default function AccountPage() {
                 </button>
               )}
             </div>
+
+            <div className="flex items-center justify-between rounded-2xl border border-brand-200 bg-brand-50/50 p-3.5">
+              <div>
+                <p className="flex items-center gap-1.5 text-sm font-bold text-ink">
+                  <Award className="h-4 w-4 text-brand-600" />
+                  Verified Partner Badge (External App)
+                </p>
+                <p className="text-xs text-ink-muted">
+                  Awarded automatically when you complete verification on our companion verification
+                  app.
+                </p>
+              </div>
+              {user.externalVerified ? (
+                <span className="inline-flex items-center gap-1 rounded-full bg-brand-600 px-2.5 py-1 text-xs font-bold text-white">
+                  Verified
+                </span>
+              ) : (
+                <span className="rounded-full bg-white px-2.5 py-1 text-xs font-semibold text-ink-muted ring-1 ring-surface-border">
+                  Pending External Check
+                </span>
+              )}
+            </div>
           </div>
 
           {challenge && (
@@ -860,6 +970,32 @@ export default function AccountPage() {
                     className="w-full rounded-xl border border-surface-border bg-surface p-2.5 text-sm"
                   />
                 </div>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block text-xs font-bold text-ink">
+                      Website URL (optional)
+                    </label>
+                    <input
+                      type="url"
+                      value={profileWebsiteUrl}
+                      onChange={(e) => setProfileWebsiteUrl(e.target.value)}
+                      placeholder="https://yourstore.ng"
+                      className="h-10 w-full rounded-xl border border-surface-border bg-surface px-3 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-bold text-ink">
+                      Instagram Handle (optional)
+                    </label>
+                    <input
+                      type="text"
+                      value={profileInstagram}
+                      onChange={(e) => setProfileInstagram(e.target.value)}
+                      placeholder="@yourstore"
+                      className="h-10 w-full rounded-xl border border-surface-border bg-surface px-3 text-sm"
+                    />
+                  </div>
+                </div>
               </>
             )}
 
@@ -898,6 +1034,117 @@ export default function AccountPage() {
                   </button>
                 ))}
               </div>
+            </div>
+          )}
+        </section>
+      </div>
+
+      {/* Callback Requests & Support Appeals */}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+        <section className="space-y-3 rounded-3xl border border-surface-border bg-white p-5 shadow-card sm:p-6">
+          <h2 className="flex items-center gap-2 font-display text-lg font-bold text-ink">
+            <PhoneCall className="h-5 w-5 text-brand-600" />
+            Buyer Callback Requests ({callbacks.filter((c) => c.status === 'pending').length} pending)
+          </h2>
+          {callbacks.length === 0 ? (
+            <p className="rounded-2xl bg-surface p-4 text-center text-xs text-ink-muted">
+              No callback requests yet. Buyers can ask for a +234 call back on your active listings.
+            </p>
+          ) : (
+            <div className="space-y-2.5">
+              {callbacks.map((cb) => (
+                <div
+                  key={cb.id}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-surface-border bg-surface p-3 text-xs"
+                >
+                  <div>
+                    <p className="font-bold text-ink">
+                      {cb.requesterName} • {formatNigerianPhoneDisplay(cb.phoneE164)}
+                    </p>
+                    <p className="text-ink-muted">
+                      {cb.listingTitle}
+                      {cb.preferredTime ? ` • ${cb.preferredTime}` : ''}
+                    </p>
+                  </div>
+                  {cb.status === 'pending' ? (
+                    <div className="flex gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handleUpdateCallback(cb.id, 'called')}
+                        className="rounded-lg bg-brand-600 px-2.5 py-1 font-semibold text-white"
+                      >
+                        Mark Called
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleUpdateCallback(cb.id, 'dismissed')}
+                        className="rounded-lg border border-surface-border bg-white px-2.5 py-1 font-semibold text-ink-muted"
+                      >
+                        Dismiss
+                      </button>
+                    </div>
+                  ) : (
+                    <span className="rounded-full bg-white px-2.5 py-0.5 font-bold uppercase text-ink-muted">
+                      {cb.status}
+                    </span>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+
+        <section className="space-y-3 rounded-3xl border border-surface-border bg-white p-5 shadow-card sm:p-6">
+          <h2 className="flex items-center gap-2 font-display text-lg font-bold text-ink">
+            <Scale className="h-5 w-5 text-accent-500" />
+            Support &amp; Moderation Appeals
+          </h2>
+          <form onSubmit={(e) => handleSubmitAppeal(e, false)} className="space-y-2.5">
+            <input
+              type="text"
+              value={appealReason}
+              onChange={(e) => setAppealReason(e.target.value)}
+              placeholder="Subject / listing ID"
+              className="h-10 w-full rounded-xl border border-surface-border bg-surface px-3 text-xs"
+            />
+            <textarea
+              rows={2}
+              required
+              value={appealMessage}
+              onChange={(e) => setAppealMessage(e.target.value)}
+              placeholder="Explain an issue, held listing, or moderation decision to appeal..."
+              className="w-full rounded-xl border border-surface-border bg-surface p-2.5 text-xs"
+            />
+            {appealStatus && (
+              <p className="text-xs font-semibold text-brand-700">{appealStatus}</p>
+            )}
+            <button
+              type="submit"
+              className="h-9 rounded-xl bg-ink px-4 text-xs font-semibold text-white"
+            >
+              Submit Appeal to Moderators
+            </button>
+          </form>
+
+          {appeals.length > 0 && (
+            <div className="space-y-2 border-t border-surface-border pt-3">
+              {appeals.map((apl) => (
+                <div
+                  key={apl.id}
+                  className="rounded-xl border border-surface-border bg-surface p-2.5 text-xs"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-ink">{apl.reason}</span>
+                    <span className="rounded-full bg-white px-2 py-0.5 text-[10px] font-bold uppercase">
+                      {apl.status}
+                    </span>
+                  </div>
+                  <p className="mt-0.5 text-ink-muted">{apl.message}</p>
+                  {apl.adminNote && (
+                    <p className="mt-1 font-semibold text-brand-700">Moderator: {apl.adminNote}</p>
+                  )}
+                </div>
+              ))}
             </div>
           )}
         </section>

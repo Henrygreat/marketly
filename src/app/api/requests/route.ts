@@ -1,21 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
+import { CATEGORY_SLUGS } from '@/lib/categories';
 import { getCurrentUserId } from '@/lib/server/auth';
 import { handleApiError } from '@/lib/server/http';
 import { getStore } from '@/lib/server/repository';
 
 const createRequestSchema = z.object({
   title: z.string().min(5).max(120),
-  category: z.enum([
-    'phones',
-    'electronics',
-    'vehicles',
-    'property',
-    'furniture',
-    'fashion',
-    'services',
-    'other',
-  ]),
+  category: z.enum(CATEGORY_SLUGS),
   maxBudgetNgn: z.number().positive(),
   state: z.string().min(2),
   city: z.string().min(2),

@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import type {
   BuyerRequest,
   BuyerRequestResponse,
+  CallbackRequest,
   CategorySlug,
   ChatMessage,
   ConversationDetail,
@@ -13,12 +14,14 @@ import type {
   ListingStatus,
   ListingWithSeller,
   MarketAlert,
+  ModerationAppeal,
   ModerationAuditLog,
   ModerationReport,
   Offer,
   Profile,
   PublicSellerProfile,
   SavedSearch,
+  SellerReview,
 } from '@/lib/types';
 import { formatNaira } from '@/lib/format';
 import { normalizeNigerianPhone } from '@/lib/nigeria';
@@ -28,6 +31,11 @@ import { listingMatchesSavedSearch, matchesAttributeFilters } from './matching';
 import { deliverVerificationCode } from './notifications';
 import { RATE_LIMIT_RULES, RateLimitError, type RateLimitRule } from './rate-limit';
 import { createInitialSeedDatabase, type LocalDatabase, type StoredProfile } from './seed-data';
+import {
+  applySponsoredSlotCap,
+  computeSellerMetrics,
+  evaluateListingPublishGuard,
+} from './trust-rules';
 
 export { AppError };
 
@@ -45,7 +53,29 @@ function ensureDbFile(): LocalDatabase {
   }
   try {
     const raw = fs.readFileSync(DB_FILE, 'utf8');
-    return JSON.parse(raw) as LocalDatabase;
+    const parsed = JSON.parse(raw) as Partial<LocalDatabase>;
+    const base = createInitialSeedDatabase();
+    return {
+      ...base,
+      ...parsed,
+      profiles: (parsed.profiles ?? base.profiles).map((p) => ({
+        ...p,
+        websiteUrl: p.websiteUrl ?? null,
+        instagramHandle: p.instagramHandle ?? null,
+        externalVerified: Boolean(p.externalVerified),
+        externalVerifiedAt: p.externalVerifiedAt ?? null,
+        externalVerificationRef: p.externalVerificationRef ?? null,
+        lastActiveAt: p.lastActiveAt ?? p.createdAt,
+      })),
+      listings: (parsed.listings ?? base.listings).map((l) => ({
+        ...l,
+        minOfferNgn: l.minOfferNgn ?? null,
+        moderationNote: l.moderationNote ?? null,
+      })),
+      sellerReviews: parsed.sellerReviews ?? base.sellerReviews,
+      callbackRequests: parsed.callbackRequests ?? [],
+      appeals: parsed.appeals ?? [],
+    } as LocalDatabase;
   } catch {
     const seed = createInitialSeedDatabase();
     fs.writeFileSync(DB_FILE, JSON.stringify(seed, null, 2), 'utf8');
@@ -64,8 +94,13 @@ function saveDb(db: LocalDatabase): void {
 
 export function toPublicSeller(
   profile: StoredProfile | Profile,
-  includePhone = false
+  includePhone = false,
+  db?: LocalDatabase
 ): PublicSellerProfile {
+  const metrics = db
+    ? computeSellerMetrics(profile.id, db.sellerReviews, db.conversations, db.messages)
+    : { avgRating: null, reviewCount: 0, responseRatePct: null, avgResponseMinutes: null };
+
   return {
     id: profile.id,
     fullName: profile.fullName,
@@ -74,6 +109,8 @@ export function toPublicSeller(
     businessSlug: profile.businessSlug,
     businessBio: profile.businessBio,
     openingHours: profile.openingHours,
+    websiteUrl: profile.websiteUrl ?? null,
+    instagramHandle: profile.instagramHandle ?? null,
     state: profile.state,
     city: profile.city,
     area: profile.area,
@@ -81,7 +118,13 @@ export function toPublicSeller(
     phoneVerified: profile.phoneVerified,
     emailVerified: profile.emailVerified,
     idVerified: profile.idVerified,
+    externalVerified: Boolean(profile.externalVerified),
     isSuspended: profile.isSuspended,
+    lastActiveAt: profile.lastActiveAt ?? profile.createdAt,
+    avgRating: metrics.avgRating,
+    reviewCount: metrics.reviewCount,
+    responseRatePct: metrics.responseRatePct,
+    avgResponseMinutes: metrics.avgResponseMinutes,
     createdAt: profile.createdAt,
     phoneE164: includePhone || profile.phonePublic ? profile.phoneE164 : null,
   };
@@ -229,6 +272,10 @@ export const localStore = {
       throw new AppError('Password must be at least 6 characters.', 400);
     }
     if (db.profiles.some((p) => p.email.toLowerCase() === emailNorm)) {
+      const clash = db.profiles.find((p) => p.email.toLowerCase() === emailNorm);
+      if (clash?.isSuspended) {
+        throw new AppError('This email belongs to a suspended account and cannot be reused.', 403);
+      }
       throw new AppError('An account with this email already exists.', 409);
     }
     let phoneE164: string | null = null;
@@ -236,6 +283,13 @@ export const localStore = {
       phoneE164 = normalizeNigerianPhone(input.phone.trim());
       if (!phoneE164) {
         throw new AppError('Enter a valid Nigerian +234 phone number (e.g. +2348031234567 or 08031234567).', 400);
+      }
+      const phoneOwner = db.profiles.find((p) => p.phoneE164 === phoneE164);
+      if (phoneOwner) {
+        if (phoneOwner.isSuspended) {
+          throw new AppError('This +234 phone number is associated with a suspended account.', 403);
+        }
+        throw new AppError('An account with this +234 phone number already exists.', 409);
       }
     }
 
@@ -266,6 +320,8 @@ export const localStore = {
       businessSlug,
       businessBio: input.businessBio?.trim() || null,
       openingHours: input.openingHours?.trim() || null,
+      websiteUrl: null,
+      instagramHandle: null,
       state: input.state,
       city: input.city,
       area: input.area?.trim() || input.city,
@@ -273,9 +329,13 @@ export const localStore = {
       phoneVerified: false,
       emailVerified: false,
       idVerified: false,
+      externalVerified: false,
+      externalVerifiedAt: null,
+      externalVerificationRef: null,
       isAdmin: false,
       isSuspended: false,
       suspensionReason: null,
+      lastActiveAt: new Date().toISOString(),
       createdAt: new Date().toISOString(),
       passwordHash: hashPassword(input.password),
     };
@@ -303,6 +363,8 @@ export const localStore = {
         403
       );
     }
+    user.lastActiveAt = new Date().toISOString();
+    saveDb(db);
     return stripPrivateProfile(user);
   },
 
@@ -348,6 +410,8 @@ export const localStore = {
       businessName?: string | null;
       businessBio?: string | null;
       openingHours?: string | null;
+      websiteUrl?: string | null;
+      instagramHandle?: string | null;
     }
   ): Profile {
     const db = ensureDbFile();
@@ -362,6 +426,10 @@ export const localStore = {
         const parsed = normalizeNigerianPhone(updates.phone.trim());
         if (!parsed) {
           throw new AppError('Invalid Nigerian +234 phone number.', 400);
+        }
+        const phoneOwner = db.profiles.find((p) => p.phoneE164 === parsed && p.id !== user.id);
+        if (phoneOwner) {
+          throw new AppError('This +234 phone number is already linked to another account.', 409);
         }
         if (parsed !== user.phoneE164) {
           user.phoneE164 = parsed;
@@ -388,9 +456,74 @@ export const localStore = {
     }
     if (updates.businessBio !== undefined) user.businessBio = updates.businessBio?.trim() || null;
     if (updates.openingHours !== undefined) user.openingHours = updates.openingHours?.trim() || null;
+    if (updates.websiteUrl !== undefined) user.websiteUrl = updates.websiteUrl?.trim() || null;
+    if (updates.instagramHandle !== undefined) {
+      user.instagramHandle = updates.instagramHandle?.trim() || null;
+    }
+    user.lastActiveAt = new Date().toISOString();
 
     saveDb(db);
     return stripPrivateProfile(user);
+  },
+
+  setExternalVerificationStatus(input: {
+    userId?: string;
+    email?: string;
+    phone?: string;
+    verified: boolean;
+    referenceId: string;
+    actorId?: string | null;
+  }): Profile {
+    const db = ensureDbFile();
+    const normPhone = input.phone ? normalizeNigerianPhone(input.phone) : null;
+    const target = db.profiles.find(
+      (p) =>
+        (input.userId && p.id === input.userId) ||
+        (input.email && p.email.toLowerCase() === input.email.trim().toLowerCase()) ||
+        (normPhone && p.phoneE164 === normPhone)
+    );
+    if (!target) {
+      throw new AppError('User not found for external verification.', 404);
+    }
+
+    const now = new Date().toISOString();
+    target.externalVerified = input.verified;
+    target.externalVerifiedAt = input.verified ? now : null;
+    target.externalVerificationRef = input.referenceId;
+
+    const actor = input.actorId
+      ? db.profiles.find((p) => p.id === input.actorId)
+      : db.profiles.find((p) => p.isAdmin);
+    if (actor) {
+      db.moderationAuditLogs.unshift({
+        id: `aud-${crypto.randomUUID().slice(0, 8)}`,
+        actorId: actor.id,
+        action: input.verified ? 'external_verify' : 'external_revoke',
+        targetListingId: null,
+        targetUserId: target.id,
+        reportId: null,
+        reason: `External verification ${input.verified ? 'granted' : 'revoked'} (ref: ${input.referenceId})`,
+        metadata: { referenceId: input.referenceId },
+        createdAt: now,
+      });
+    }
+
+    db.alerts.unshift({
+      id: `alt-${crypto.randomUUID().slice(0, 8)}`,
+      userId: target.id,
+      type: 'moderation',
+      title: input.verified ? 'External Verified Badge Awarded' : 'External Verification Revoked',
+      body: input.verified
+        ? `Your account passed independent partner verification (Ref: ${input.referenceId}).`
+        : `Your external verification badge was revoked (Ref: ${input.referenceId}).`,
+      listingId: null,
+      savedSearchId: null,
+      isRead: false,
+      createdAt: now,
+    });
+
+    saveDb(db);
+    return stripPrivateProfile(target);
   },
 
   // Verification challenges: badge is ONLY awarded after verification check passes
@@ -539,20 +672,18 @@ export const localStore = {
 
     const sortMode = params.sort ?? 'newest';
     results.sort((a, b) => {
-      // Promoted listings appear first when active and not expired in newest sort
       if (sortMode === 'newest') {
-        const aPromoted = a.isPromoted && (!a.promotedUntil || new Date(a.promotedUntil).getTime() > now);
-        const bPromoted = b.isPromoted && (!b.promotedUntil || new Date(b.promotedUntil).getTime() > now);
-        if (aPromoted !== bPromoted) return aPromoted ? -1 : 1;
         return new Date(b.renewedAt).getTime() - new Date(a.renewedAt).getTime();
       }
       if (sortMode === 'price_asc') return a.priceNgn - b.priceNgn;
       return b.priceNgn - a.priceNgn;
     });
 
-    return results.map((l) => ({
+    const ordered = sortMode === 'newest' ? applySponsoredSlotCap(results, 2) : results;
+
+    return ordered.map((l) => ({
       ...l,
-      seller: toPublicSeller(profileMap.get(l.sellerId)!),
+      seller: toPublicSeller(profileMap.get(l.sellerId)!, false, db),
       isSaved: savedSet.has(l.id),
     }));
   },
@@ -564,7 +695,10 @@ export const localStore = {
 
     const viewer = viewerId ? db.profiles.find((p) => p.id === viewerId) : null;
     const isOwnerOrAdmin = viewer && (viewer.id === listing.sellerId || viewer.isAdmin);
-    if ((listing.status === 'draft' || listing.status === 'removed') && !isOwnerOrAdmin) {
+    if (
+      (listing.status === 'draft' || listing.status === 'removed' || listing.status === 'pending_review') &&
+      !isOwnerOrAdmin
+    ) {
       return null;
     }
 
@@ -583,7 +717,7 @@ export const localStore = {
 
     return {
       ...listing,
-      seller: toPublicSeller(seller),
+      seller: toPublicSeller(seller, false, db),
       isSaved,
     };
   },
@@ -605,6 +739,7 @@ export const localStore = {
       category: CategorySlug;
       condition: ListingCondition;
       priceNgn: number;
+      minOfferNgn?: number | null;
       isNegotiable: boolean;
       state: string;
       city: string;
@@ -619,8 +754,37 @@ export const localStore = {
     const user = requireActiveProfile(db, userId);
     enforceRateLimit(db, user.id, 'create_listing');
 
+    const cutoff24h = Date.now() - 86_400_000;
+    const recentSameCityTitles = db.listings
+      .filter(
+        (l) =>
+          l.sellerId === user.id &&
+          l.city === input.city &&
+          l.status !== 'draft' &&
+          l.status !== 'removed' &&
+          new Date(l.createdAt).getTime() > cutoff24h
+      )
+      .map((l) => l.title);
+
+    const { resolvedStatus, moderationNote } = evaluateListingPublishGuard({
+      category: input.category,
+      priceNgn: Math.round(input.priceNgn),
+      title: input.title,
+      sellerPhoneVerified: user.phoneVerified,
+      sellerExternalVerified: Boolean(user.externalVerified),
+      sellerIsAdmin: user.isAdmin,
+      recentSameCityTitles,
+      requestedStatus: input.status,
+    });
+
     const now = new Date().toISOString();
+    user.lastActiveAt = now;
     const allowPromoted = Boolean(input.isPromoted && user.isAdmin);
+    const minOffer =
+      input.isNegotiable && input.minOfferNgn && input.minOfferNgn > 0
+        ? Math.min(Math.round(input.minOfferNgn), Math.round(input.priceNgn))
+        : null;
+
     const listing: Listing = {
       id: `lst-${crypto.randomUUID().slice(0, 8)}`,
       sellerId: user.id,
@@ -630,13 +794,15 @@ export const localStore = {
       condition: input.condition,
       priceNgn: Math.round(input.priceNgn),
       previousPriceNgn: null,
+      minOfferNgn: minOffer,
       isNegotiable: input.isNegotiable,
       state: input.state,
       city: input.city,
       area: input.area.trim(),
       attributes: input.attributes ?? {},
       photos: input.photos.map((p, idx) => ({ ...p, order: idx })),
-      status: input.status,
+      status: resolvedStatus,
+      moderationNote,
       viewsCount: 0,
       savesCount: 0,
       enquiriesCount: 0,
@@ -664,6 +830,7 @@ export const localStore = {
       category: CategorySlug;
       condition: ListingCondition;
       priceNgn: number;
+      minOfferNgn: number | null;
       isNegotiable: boolean;
       state: string;
       city: string;
@@ -704,6 +871,12 @@ export const localStore = {
       listing.priceNgn = nextPrice;
     }
     if (updates.isNegotiable !== undefined) listing.isNegotiable = updates.isNegotiable;
+    if (updates.minOfferNgn !== undefined) {
+      listing.minOfferNgn =
+        listing.isNegotiable && updates.minOfferNgn && updates.minOfferNgn > 0
+          ? Math.min(Math.round(updates.minOfferNgn), listing.priceNgn)
+          : null;
+    }
     if (updates.state !== undefined) listing.state = updates.state;
     if (updates.city !== undefined) listing.city = updates.city;
     if (updates.area !== undefined) listing.area = updates.area.trim();
@@ -715,7 +888,22 @@ export const localStore = {
       if (updates.status === 'removed' && !user.isAdmin) {
         throw new AppError('Only moderators can mark a listing as removed.', 403);
       }
-      listing.status = updates.status;
+      if (updates.status === 'active' && oldStatus !== 'active') {
+        const { resolvedStatus, moderationNote } = evaluateListingPublishGuard({
+          category: listing.category,
+          priceNgn: listing.priceNgn,
+          title: listing.title,
+          sellerPhoneVerified: user.phoneVerified,
+          sellerExternalVerified: Boolean(user.externalVerified),
+          sellerIsAdmin: user.isAdmin,
+          recentSameCityTitles: [],
+          requestedStatus: 'active',
+        });
+        listing.status = resolvedStatus;
+        listing.moderationNote = moderationNote;
+      } else {
+        listing.status = updates.status;
+      }
     }
     if (updates.renew) {
       listing.renewedAt = new Date().toISOString();
@@ -910,10 +1098,14 @@ export const localStore = {
     return {
       conversation: conv,
       listing,
-      buyer: toPublicSeller(buyer, false),
-      seller: toPublicSeller(seller, conv.shareSellerPhone),
+      buyer: toPublicSeller(buyer, false, db),
+      seller: toPublicSeller(seller, conv.shareSellerPhone, db),
       messages,
-      offers,
+      offers: offers.map((o) =>
+        o.status === 'pending' && o.expiresAt && new Date(o.expiresAt).getTime() < Date.now()
+          ? { ...o, status: 'expired' as const }
+          : o
+      ),
       blockedByMe,
       blockedByOther,
     };
@@ -941,11 +1133,27 @@ export const localStore = {
     const db = ensureDbFile();
     const buyer = requireActiveProfile(db, userId);
     const listing = db.listings.find((l) => l.id === input.listingId);
-    if (!listing || listing.status === 'draft' || listing.status === 'removed') {
+    if (
+      !listing ||
+      listing.status === 'draft' ||
+      listing.status === 'removed' ||
+      listing.status === 'pending_review'
+    ) {
       throw new AppError('Listing is not available.', 404);
     }
     if (listing.sellerId === buyer.id) {
       throw new AppError('You cannot start a buyer enquiry on your own listing.', 400);
+    }
+    if (input.offerAmountNgn && input.offerAmountNgn > 0) {
+      if (!listing.isNegotiable) {
+        throw new AppError('Seller marked this listing as firm price (non-negotiable).', 400);
+      }
+      if (listing.minOfferNgn && input.offerAmountNgn < listing.minOfferNgn) {
+        throw new AppError(
+          `Offer is below the seller's minimum acceptable price (${formatNaira(listing.minOfferNgn)}).`,
+          400
+        );
+      }
     }
     const seller = db.profiles.find((p) => p.id === listing.sellerId);
     if (!seller || seller.isSuspended) {
@@ -1050,6 +1258,7 @@ export const localStore = {
       offerId: null,
       createdAt: now,
     });
+    sender.lastActiveAt = now;
     conv.lastMessageAt = now;
     saveDb(db);
     return this.buildConversationDetail(db, conv.id, sender.id)!;
@@ -1111,6 +1320,7 @@ export const localStore = {
       note: note?.trim() || null,
       status: 'pending',
       parentOfferId: parentOfferId ?? null,
+      expiresAt: new Date(Date.now() + 48 * 3600_000).toISOString(),
       createdAt: now,
       updatedAt: now,
     };
@@ -1148,6 +1358,16 @@ export const localStore = {
     if (!Number.isFinite(amountNgn) || amountNgn <= 0) {
       throw new AppError('Offer amount must be greater than ₦0.', 400);
     }
+    const listing = db.listings.find((l) => l.id === conv.listingId);
+    if (listing && !listing.isNegotiable) {
+      throw new AppError('Seller marked this listing as firm price (non-negotiable).', 400);
+    }
+    if (listing?.minOfferNgn && actor.id === conv.buyerId && amountNgn < listing.minOfferNgn) {
+      throw new AppError(
+        `Offer is below the seller's minimum acceptable price (${formatNaira(listing.minOfferNgn)}).`,
+        400
+      );
+    }
     const otherId = conv.buyerId === actor.id ? conv.sellerId : conv.buyerId;
     if (
       db.blocks.some(
@@ -1184,6 +1404,12 @@ export const localStore = {
     if (!conv) throw new AppError('Conversation not found.', 404);
     if (offer.status !== 'pending') {
       throw new AppError('Only pending offers can be updated.', 400);
+    }
+    if (offer.expiresAt && new Date(offer.expiresAt).getTime() < Date.now()) {
+      offer.status = 'expired';
+      offer.updatedAt = new Date().toISOString();
+      saveDb(db);
+      throw new AppError('This offer has expired after 48 hours. Send a fresh offer.', 400);
     }
 
     const actorSide: 'buyer' | 'seller' = actor.id === offer.buyerId ? 'buyer' : 'seller';
@@ -1312,6 +1538,8 @@ export const localStore = {
         targetUserSuspended: boolean;
       }
     >;
+    pendingListings: Array<Listing & { sellerName: string }>;
+    appeals: Array<ModerationAppeal & { userName: string }>;
     auditLogs: Array<
       ModerationAuditLog & {
         actorName: string;
@@ -1319,6 +1547,8 @@ export const localStore = {
     >;
     stats: {
       openReports: number;
+      pendingReviews: number;
+      openAppeals: number;
       totalListings: number;
       removedListings: number;
       suspendedAccounts: number;
@@ -1343,11 +1573,27 @@ export const localStore = {
       actorName: profileMap.get(log.actorId)?.fullName ?? 'Moderator',
     }));
 
+    const pendingListings = db.listings
+      .filter((l) => l.status === 'pending_review')
+      .map((l) => ({
+        ...l,
+        sellerName: profileMap.get(l.sellerId)?.fullName ?? 'Unknown',
+      }));
+
+    const appeals = db.appeals.map((a) => ({
+      ...a,
+      userName: profileMap.get(a.userId)?.fullName ?? 'Unknown',
+    }));
+
     return {
       reports,
+      pendingListings,
+      appeals,
       auditLogs,
       stats: {
         openReports: db.reports.filter((r) => r.status === 'open').length,
+        pendingReviews: pendingListings.length,
+        openAppeals: db.appeals.filter((a) => a.status === 'open').length,
         totalListings: db.listings.length,
         removedListings: db.listings.filter((l) => l.status === 'removed').length,
         suspendedAccounts: db.profiles.filter((p) => p.isSuspended).length,
@@ -1361,13 +1607,19 @@ export const localStore = {
       action:
         | 'remove_listing'
         | 'restore_listing'
+        | 'approve_listing'
         | 'suspend_account'
         | 'unsuspend_account'
         | 'resolve_report'
         | 'dismiss_report'
         | 'promote_listing'
-        | 'unpromote_listing';
+        | 'unpromote_listing'
+        | 'external_verify'
+        | 'external_revoke'
+        | 'resolve_appeal';
       reportId?: string | null;
+      appealId?: string | null;
+      appealDecision?: 'approved' | 'rejected';
       targetListingId?: string | null;
       targetUserId?: string | null;
       reason: string;
@@ -1377,11 +1629,58 @@ export const localStore = {
     const admin = requireAdmin(db, userId);
     const now = new Date().toISOString();
 
-    if ((input.action === 'remove_listing' || input.action === 'restore_listing') && input.targetListingId) {
+    if (
+      (input.action === 'remove_listing' ||
+        input.action === 'restore_listing' ||
+        input.action === 'approve_listing') &&
+      input.targetListingId
+    ) {
       const listing = db.listings.find((l) => l.id === input.targetListingId);
       if (!listing) throw new AppError('Target listing not found.', 404);
+      const oldStatus = listing.status;
       listing.status = input.action === 'remove_listing' ? 'removed' : 'active';
+      if (input.action === 'approve_listing') {
+        listing.moderationNote = null;
+      }
       listing.updatedAt = now;
+      if (oldStatus !== 'active' && listing.status === 'active') {
+        listing.renewedAt = now;
+        triggerSavedSearchAlertsForListing(db, listing);
+      }
+    }
+
+    if ((input.action === 'external_verify' || input.action === 'external_revoke') && input.targetUserId) {
+      this.setExternalVerificationStatus({
+        userId: input.targetUserId,
+        verified: input.action === 'external_verify',
+        referenceId: `ADMIN-${admin.id}-${Date.now()}`,
+        actorId: admin.id,
+      });
+      return;
+    }
+
+    if (input.action === 'resolve_appeal' && input.appealId) {
+      const appeal = db.appeals.find((a) => a.id === input.appealId);
+      if (!appeal) throw new AppError('Appeal not found.', 404);
+      const decision = input.appealDecision ?? 'approved';
+      appeal.status = decision;
+      appeal.adminNote = input.reason;
+      appeal.updatedAt = now;
+      if (decision === 'approved') {
+        const targetUser = db.profiles.find((p) => p.id === appeal.userId);
+        if (targetUser && targetUser.isSuspended) {
+          targetUser.isSuspended = false;
+          targetUser.suspensionReason = null;
+        }
+        if (appeal.listingId) {
+          const l = db.listings.find((x) => x.id === appeal.listingId);
+          if (l) {
+            l.status = 'active';
+            l.moderationNote = null;
+            l.updatedAt = now;
+          }
+        }
+      }
     }
 
     if ((input.action === 'promote_listing' || input.action === 'unpromote_listing') && input.targetListingId) {
@@ -1447,12 +1746,12 @@ export const localStore = {
       .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
       .map((req) => ({
         ...req,
-        buyer: toPublicSeller(profileMap.get(req.buyerId)!),
+        buyer: toPublicSeller(profileMap.get(req.buyerId)!, false, db),
         responses: db.buyerRequestResponses
           .filter((r) => r.requestId === req.id)
           .map((r) => ({
             ...r,
-            seller: toPublicSeller(profileMap.get(r.sellerId)!),
+            seller: toPublicSeller(profileMap.get(r.sellerId)!, false, db),
             listing: listingMap.get(r.listingId) ?? null,
           })),
       }));
@@ -1556,6 +1855,7 @@ export const localStore = {
   getStorefrontBySlugOrId(slugOrId: string, viewerId?: string | null): {
     seller: PublicSellerProfile;
     listings: ListingWithSeller[];
+    reviews: SellerReview[];
     stats: {
       activeCount: number;
       soldCount: number;
@@ -1576,8 +1876,11 @@ export const localStore = {
     });
 
     return {
-      seller: toPublicSeller(profile),
+      seller: toPublicSeller(profile, false, db),
       listings: sellerListings,
+      reviews: db.sellerReviews
+        .filter((r) => r.sellerId === profile.id)
+        .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()),
       stats: {
         activeCount: sellerListings.filter((l) => l.status === 'active').length,
         soldCount: sellerListings.filter((l) => l.status === 'sold').length,
@@ -1585,5 +1888,205 @@ export const localStore = {
         totalViews: sellerListings.reduce((sum, l) => sum + l.viewsCount, 0),
       },
     };
+  },
+
+  // ---- SELLER REVIEWS (Interaction-Gated) ----
+  listSellerReviews(sellerId: string): SellerReview[] {
+    const db = ensureDbFile();
+    return db.sellerReviews
+      .filter((r) => r.sellerId === sellerId)
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  },
+
+  submitSellerReview(
+    userId: string | null,
+    input: { conversationId: string; rating: number; comment: string }
+  ): SellerReview {
+    const db = ensureDbFile();
+    const reviewer = requireActiveProfile(db, userId);
+    const conv = db.conversations.find((c) => c.id === input.conversationId);
+    if (!conv) throw new AppError('Conversation not found.', 404);
+    if (conv.buyerId !== reviewer.id) {
+      throw new AppError('Only the buyer in this conversation can leave a seller review.', 403);
+    }
+
+    const msgCount = db.messages.filter((m) => m.conversationId === conv.id).length;
+    const hasAcceptedOffer = db.offers.some(
+      (o) => o.conversationId === conv.id && o.status === 'accepted'
+    );
+    if (!hasAcceptedOffer && msgCount < 2) {
+      throw new AppError(
+        'Exchange at least 2 messages or accept an offer before reviewing this seller.',
+        400
+      );
+    }
+
+    const listing = db.listings.find((l) => l.id === conv.listingId);
+    const now = new Date().toISOString();
+    const existing = db.sellerReviews.find(
+      (r) => r.conversationId === conv.id && r.reviewerId === reviewer.id
+    );
+    if (existing) {
+      existing.rating = Math.min(5, Math.max(1, Math.round(input.rating)));
+      existing.comment = input.comment.trim();
+      existing.updatedAt = now;
+      saveDb(db);
+      return existing;
+    }
+
+    const created: SellerReview = {
+      id: `rev-${crypto.randomUUID().slice(0, 8)}`,
+      sellerId: conv.sellerId,
+      reviewerId: reviewer.id,
+      reviewerName: reviewer.fullName,
+      conversationId: conv.id,
+      listingId: conv.listingId,
+      listingTitle: listing?.title ?? 'Listing',
+      rating: Math.min(5, Math.max(1, Math.round(input.rating))),
+      comment: input.comment.trim(),
+      sellerReply: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+    db.sellerReviews.unshift(created);
+    saveDb(db);
+    return created;
+  },
+
+  replyToSellerReview(userId: string | null, reviewId: string, reply: string): SellerReview {
+    const db = ensureDbFile();
+    const seller = requireActiveProfile(db, userId);
+    const review = db.sellerReviews.find((r) => r.id === reviewId);
+    if (!review) throw new AppError('Review not found.', 404);
+    if (review.sellerId !== seller.id) {
+      throw new AppError('You can only reply to reviews on your own profile.', 403);
+    }
+    review.sellerReply = reply.trim();
+    review.updatedAt = new Date().toISOString();
+    saveDb(db);
+    return review;
+  },
+
+  // ---- CALLBACK REQUESTS ----
+  createCallbackRequest(
+    userId: string | null,
+    input: { listingId: string; name: string; phone: string; preferredTime?: string }
+  ): CallbackRequest {
+    const db = ensureDbFile();
+    const listing = db.listings.find((l) => l.id === input.listingId);
+    if (!listing || listing.status !== 'active') {
+      throw new AppError('Listing is not active.', 404);
+    }
+    if (userId && userId === listing.sellerId) {
+      throw new AppError('You cannot request a callback on your own listing.', 400);
+    }
+    const phoneE164 = normalizeNigerianPhone(input.phone.trim());
+    if (!phoneE164) {
+      throw new AppError('Enter a valid Nigerian +234 phone number for the callback.', 400);
+    }
+
+    const now = new Date().toISOString();
+    const cb: CallbackRequest = {
+      id: `cb-${crypto.randomUUID().slice(0, 8)}`,
+      listingId: listing.id,
+      sellerId: listing.sellerId,
+      requesterId: userId,
+      requesterName: input.name.trim(),
+      phoneE164,
+      preferredTime: input.preferredTime?.trim() || null,
+      status: 'pending',
+      createdAt: now,
+    };
+    db.callbackRequests.unshift(cb);
+    db.alerts.unshift({
+      id: `alt-${crypto.randomUUID().slice(0, 8)}`,
+      userId: listing.sellerId,
+      type: 'callback_request',
+      title: `Callback requested for ${listing.title}`,
+      body: `${cb.requesterName} (${phoneE164}) asked for a call back${cb.preferredTime ? ` (${cb.preferredTime})` : ''}.`,
+      listingId: listing.id,
+      savedSearchId: null,
+      isRead: false,
+      createdAt: now,
+    });
+    saveDb(db);
+    return cb;
+  },
+
+  listSellerCallbackRequests(userId: string | null): Array<CallbackRequest & { listingTitle: string }> {
+    const db = ensureDbFile();
+    const seller = requireActiveProfile(db, userId);
+    const listingMap = new Map(db.listings.map((l) => [l.id, l.title]));
+    return db.callbackRequests
+      .filter((c) => c.sellerId === seller.id)
+      .map((c) => ({ ...c, listingTitle: listingMap.get(c.listingId) ?? 'Listing' }));
+  },
+
+  updateCallbackRequestStatus(
+    userId: string | null,
+    callbackId: string,
+    status: 'called' | 'dismissed'
+  ): CallbackRequest {
+    const db = ensureDbFile();
+    const seller = requireActiveProfile(db, userId);
+    const cb = db.callbackRequests.find((c) => c.id === callbackId);
+    if (!cb) throw new AppError('Callback request not found.', 404);
+    if (cb.sellerId !== seller.id) throw new AppError('Forbidden.', 403);
+    cb.status = status;
+    saveDb(db);
+    return cb;
+  },
+
+  // ---- SUPPORT & SUSPENSION APPEALS ----
+  submitAppeal(
+    userId: string | null,
+    input: {
+      emailOrPhone?: string;
+      password?: string;
+      listingId?: string | null;
+      reason: string;
+      message: string;
+    }
+  ): ModerationAppeal {
+    const db = ensureDbFile();
+    let actor = userId ? db.profiles.find((p) => p.id === userId) : undefined;
+    if (!actor && input.emailOrPhone && input.password) {
+      const raw = input.emailOrPhone.trim();
+      const normPhone = normalizeNigerianPhone(raw);
+      const found = db.profiles.find(
+        (p) =>
+          p.email.toLowerCase() === raw.toLowerCase() ||
+          (normPhone && p.phoneE164 === normPhone)
+      );
+      if (found && verifyPassword(input.password, found.passwordHash)) {
+        actor = found;
+      }
+    }
+    if (!actor) {
+      throw new AppError('Sign in or provide your account credentials to submit an appeal.', 401);
+    }
+
+    const now = new Date().toISOString();
+    const appeal: ModerationAppeal = {
+      id: `apl-${crypto.randomUUID().slice(0, 8)}`,
+      userId: actor.id,
+      userName: actor.fullName,
+      listingId: input.listingId ?? null,
+      reason: input.reason.trim(),
+      message: input.message.trim(),
+      status: 'open',
+      adminNote: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+    db.appeals.unshift(appeal);
+    saveDb(db);
+    return appeal;
+  },
+
+  listMyAppeals(userId: string | null): ModerationAppeal[] {
+    const db = ensureDbFile();
+    if (!userId) throw new AppError('Authentication required.', 401);
+    return db.appeals.filter((a) => a.userId === userId);
   },
 };

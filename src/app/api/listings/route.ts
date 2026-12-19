@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
+import { CATEGORY_SLUGS } from '@/lib/categories';
 import { getCurrentUserId } from '@/lib/server/auth';
 import { handleApiError } from '@/lib/server/http';
 import { getStore } from '@/lib/server/repository';
@@ -8,16 +9,7 @@ import type { CategorySlug, ListingCondition, ListingStatus } from '@/lib/types'
 const createListingSchema = z.object({
   title: z.string().min(4, 'Title must be at least 4 characters').max(120),
   description: z.string().min(10, 'Description must be at least 10 characters').max(3000),
-  category: z.enum([
-    'phones',
-    'electronics',
-    'vehicles',
-    'property',
-    'furniture',
-    'fashion',
-    'services',
-    'other',
-  ]),
+  category: z.enum(CATEGORY_SLUGS),
   condition: z.enum([
     'brand_new',
     'foreign_used',
@@ -26,6 +18,7 @@ const createListingSchema = z.object({
     'not_applicable',
   ]),
   priceNgn: z.number().min(0, 'Price cannot be negative'),
+  minOfferNgn: z.number().min(1).nullable().optional(),
   isNegotiable: z.boolean().default(true),
   state: z.string().min(2),
   city: z.string().min(2),

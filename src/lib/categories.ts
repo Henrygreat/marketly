@@ -19,6 +19,8 @@ export interface CategoryDefinition {
   description: string;
   iconName: string;
   supportsCondition: boolean;
+  highRiskVerificationRequired?: boolean;
+  minExpectedPriceNgn?: number;
   fields: CategoryFieldDefinition[];
 }
 
@@ -30,6 +32,8 @@ export const CATEGORIES: CategoryDefinition[] = [
     description: 'Smartphones, tablets, smartwatches & accessories',
     iconName: 'Smartphone',
     supportsCondition: true,
+    highRiskVerificationRequired: true,
+    minExpectedPriceNgn: 15000,
     fields: [
       {
         key: 'brand',
@@ -80,6 +84,7 @@ export const CATEGORIES: CategoryDefinition[] = [
     description: 'Laptops, TVs, solar inverters, generators & audio',
     iconName: 'Laptop',
     supportsCondition: true,
+    minExpectedPriceNgn: 5000,
     fields: [
       {
         key: 'brand',
@@ -111,9 +116,11 @@ export const CATEGORIES: CategoryDefinition[] = [
     slug: 'vehicles',
     label: 'Vehicles',
     shortLabel: 'Vehicles',
-    description: 'Cars, SUVs, buses, motorcycles & spare parts',
+    description: 'Cars, SUVs, buses, motorcycles & trucks',
     iconName: 'Car',
     supportsCondition: true,
+    highRiskVerificationRequired: true,
+    minExpectedPriceNgn: 300000,
     fields: [
       {
         key: 'make',
@@ -168,12 +175,41 @@ export const CATEGORIES: CategoryDefinition[] = [
     ],
   },
   {
+    slug: 'vehicle_parts',
+    label: 'Vehicle Parts & Accessories',
+    shortLabel: 'Auto Parts',
+    description: 'Tyres, batteries, engines, headlights & car electronics',
+    iconName: 'Cog',
+    supportsCondition: true,
+    fields: [
+      {
+        key: 'part_type',
+        label: 'Part Category',
+        type: 'select',
+        options: ['Tyres & Rims', 'Engine & Drivetrain', 'Battery & Electrical', 'Body & Lights', 'Audio & Dashcam'],
+        required: true,
+        filterable: true,
+        filterType: 'select',
+      },
+      {
+        key: 'compatible_make',
+        label: 'Compatible Make',
+        type: 'text',
+        placeholder: 'e.g. Toyota Corolla 2014–2018',
+        filterable: true,
+        filterType: 'exact',
+      },
+    ],
+  },
+  {
     slug: 'property',
     label: 'Property & Rentals',
     shortLabel: 'Property',
     description: 'Flats, houses, shops, offices & verified land',
     iconName: 'Home',
     supportsCondition: false,
+    highRiskVerificationRequired: true,
+    minExpectedPriceNgn: 50000,
     fields: [
       {
         key: 'listing_purpose',
@@ -233,9 +269,9 @@ export const CATEGORIES: CategoryDefinition[] = [
   },
   {
     slug: 'fashion',
-    label: 'Fashion & Beauty',
+    label: 'Fashion & Apparel',
     shortLabel: 'Fashion',
-    description: 'Footwear, clothing, watches, bags & fragrances',
+    description: 'Footwear, clothing, watches, bags & native wear',
     iconName: 'Shirt',
     supportsCondition: true,
     fields: [
@@ -256,8 +292,123 @@ export const CATEGORIES: CategoryDefinition[] = [
     ],
   },
   {
+    slug: 'health_beauty',
+    label: 'Health & Beauty',
+    shortLabel: 'Beauty',
+    description: 'Skincare, perfumes, hair extensions & grooming kits',
+    iconName: 'Sparkles',
+    supportsCondition: true,
+    fields: [
+      {
+        key: 'brand',
+        label: 'Brand',
+        type: 'text',
+        placeholder: 'e.g. CeraVe, Dior, Wahl',
+        filterable: true,
+        filterType: 'exact',
+      },
+      {
+        key: 'product_type',
+        label: 'Type',
+        type: 'select',
+        options: ['Skincare', 'Fragrance', 'Hair & Wigs', 'Grooming & Clippers', 'Supplements'],
+        filterable: true,
+        filterType: 'select',
+      },
+    ],
+  },
+  {
+    slug: 'babies_kids',
+    label: 'Babies & Kids',
+    shortLabel: 'Babies & Kids',
+    description: 'Strollers, cribs, toys, school gear & kids wear',
+    iconName: 'Baby',
+    supportsCondition: true,
+    fields: [
+      {
+        key: 'age_range',
+        label: 'Age Group',
+        type: 'select',
+        options: ['0–12 months', '1–3 years', '4–7 years', '8–12 years'],
+        filterable: true,
+        filterType: 'select',
+      },
+    ],
+  },
+  {
+    slug: 'agriculture',
+    label: 'Agriculture & Food',
+    shortLabel: 'Agriculture',
+    description: 'Farm produce, poultry, livestock, feeds & equipment',
+    iconName: 'Sprout',
+    supportsCondition: false,
+    fields: [
+      {
+        key: 'produce_type',
+        label: 'Category',
+        type: 'select',
+        options: ['Farm Produce & Grains', 'Poultry & Livestock', 'Fishery', 'Feeds & Fertilizer', 'Farm Machinery'],
+        required: true,
+        filterable: true,
+        filterType: 'select',
+      },
+      {
+        key: 'unit_quantity',
+        label: 'Unit / Quantity',
+        type: 'text',
+        placeholder: 'e.g. 50kg bag, per crate, 100 birds',
+      },
+    ],
+  },
+  {
+    slug: 'commercial_equipment',
+    label: 'Commercial Equipment',
+    shortLabel: 'Equipment',
+    description: 'POS terminals, bakery ovens, printing, salon & industrial tools',
+    iconName: 'Factory',
+    supportsCondition: true,
+    fields: [
+      {
+        key: 'industry',
+        label: 'Industry',
+        type: 'select',
+        options: ['Restaurant & Bakery', 'Salon & Barber', 'Printing & Branding', 'Construction & Power', 'Retail & POS'],
+        required: true,
+        filterable: true,
+        filterType: 'select',
+      },
+    ],
+  },
+  {
+    slug: 'jobs',
+    label: 'Jobs & CVs',
+    shortLabel: 'Jobs',
+    description: 'Full-time, part-time, artisan & remote opportunities',
+    iconName: 'Briefcase',
+    supportsCondition: false,
+    fields: [
+      {
+        key: 'employment_type',
+        label: 'Work Type',
+        type: 'select',
+        options: ['Full-time', 'Part-time', 'Contract / Artisan', 'Internship', 'Seeking Work (CV)'],
+        required: true,
+        filterable: true,
+        filterType: 'select',
+      },
+      {
+        key: 'work_mode',
+        label: 'Mode',
+        type: 'select',
+        options: ['On-site', 'Hybrid', 'Remote'],
+        filterable: true,
+        filterType: 'select',
+      },
+    ],
+  },
+  {
     slug: 'services',
-    label: 'Local Services',
+    label: 'Repair & Services',
     shortLabel: 'Services',
     description: 'Repairs, plumbing, AC servicing, logistics & design',
     iconName: 'Wrench',
@@ -284,7 +435,7 @@ export const CATEGORIES: CategoryDefinition[] = [
     slug: 'other',
     label: 'Other Goods',
     shortLabel: 'Other',
-    description: 'Books, sports gear, baby items & everyday essentials',
+    description: 'Books, sports gear, musical instruments & essentials',
     iconName: 'Package',
     supportsCondition: true,
     fields: [
@@ -309,3 +460,5 @@ export const CONDITION_LABELS: Record<ListingCondition, string> = {
   refurbished: 'Refurbished',
   not_applicable: 'Not Applicable',
 };
+
+export const CATEGORY_SLUGS = CATEGORIES.map((c) => c.slug) as [CategorySlug, ...CategorySlug[]];

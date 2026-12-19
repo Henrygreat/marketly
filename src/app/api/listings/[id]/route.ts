@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
+import { CATEGORY_SLUGS } from '@/lib/categories';
 import { getCurrentUserId } from '@/lib/server/auth';
 import { AppError } from '@/lib/server/errors';
 import { handleApiError } from '@/lib/server/http';
@@ -8,13 +9,12 @@ import { getStore } from '@/lib/server/repository';
 const updateListingSchema = z.object({
   title: z.string().min(4).max(120).optional(),
   description: z.string().min(10).max(3000).optional(),
-  category: z
-    .enum(['phones', 'electronics', 'vehicles', 'property', 'furniture', 'fashion', 'services', 'other'])
-    .optional(),
+  category: z.enum(CATEGORY_SLUGS).optional(),
   condition: z
     .enum(['brand_new', 'foreign_used', 'nigerian_used', 'refurbished', 'not_applicable'])
     .optional(),
   priceNgn: z.number().min(0).optional(),
+  minOfferNgn: z.number().min(1).nullable().optional(),
   isNegotiable: z.boolean().optional(),
   state: z.string().min(2).optional(),
   city: z.string().min(2).optional(),

@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import {
+  AlertTriangle,
   Ban,
   Check,
   Flag,
@@ -12,10 +13,12 @@ import {
   Phone,
   Send,
   ShieldAlert,
+  Star,
   X,
 } from 'lucide-react';
 import { formatNaira, formatRelativeTime } from '@/lib/format';
 import { formatNigerianPhoneDisplay } from '@/lib/nigeria';
+import { detectChatScamRisk } from '@/lib/scam-guard';
 import { createBrowserSupabaseClient, isSupabaseConfigured } from '@/lib/supabase/client';
 import type { ConversationDetail } from '@/lib/types';
 import { useAuth } from './AuthProvider';
@@ -49,6 +52,11 @@ export function ConversationRoom({ conversationId }: { conversationId: string })
   const [reportReason, setReportReason] = useState('Abusive or suspicious behaviour in chat');
   const [reportDetails, setReportDetails] = useState('');
   const [notice, setNotice] = useState<string | null>(null);
+
+  // Seller review state (buyer-only, interaction-gated)
+  const [reviewRating, setReviewRating] = useState(5);
+  const [reviewComment, setReviewComment] = useState('');
+  const [reviewMsg, setReviewMsg] = useState<string | null>(null);
 
   const loadConversation = useCallback(async () => {
     try {
@@ -142,6 +150,48 @@ export function ConversationRoom({ conversationId }: { conversationId: string })
   const mySide: 'buyer' | 'seller' = isSeller ? 'seller' : 'buyer';
   const counterparty = isSeller ? buyer : seller;
   const latestAcceptedOffer = [...offers].reverse().find((o) => o.status === 'accepted');
+  const scamAlerts = Array.from(
+    new Set(messages.flatMap((m) => detectChatScamRisk(m.body).warnings))
+  );
+  const canLeaveReview = !isSeller && (Boolean(latestAcceptedOffer) || messages.length >= 2);
+
+  async function handleSendQuickReply(text: string) {
+    if (sending) return;
+    setSending(true);
+    try {
+      const res = await fetch(`/api/conversations/${conversationId}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'send_message', body: text }),
+      });
+      const data = await res.json();
+      if (res.ok) setDetail(data.detail);
+    } finally {
+      setSending(false);
+    }
+  }
+
+  async function handleSubmitReview(e: React.FormEvent) {
+    e.preventDefault();
+    setReviewMsg(null);
+    const res = await fetch('/api/reviews', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        conversationId,
+        rating: reviewRating,
+        comment: reviewComment,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      setReviewMsg(data.error || 'Could not submit review.');
+      return;
+    }
+    setReviewMsg('Review saved on seller profile!');
+    setReviewComment('');
+    await loadConversation();
+  }
 
   async function handleSendMessage(e: React.FormEvent) {
     e.preventDefault();
@@ -371,6 +421,7 @@ export function ConversationRoom({ conversationId }: { conversationId: string })
               phoneVerified={counterparty.phoneVerified}
               emailVerified={counterparty.emailVerified}
               idVerified={counterparty.idVerified}
+              externalVerified={counterparty.externalVerified}
             />
           </div>
 
@@ -399,6 +450,21 @@ export function ConversationRoom({ conversationId }: { conversationId: string })
               An accepted offer records an agreement on price and does not collect payment. Arrange
               safe collection and inspect before paying.
             </p>
+          </div>
+        )}
+
+        {/* Automated Scam & Fake-Alert Guard Banner */}
+        {scamAlerts.length > 0 && (
+          <div className="border-b border-red-200 bg-red-50 px-4 py-3 text-xs text-red-900">
+            <p className="flex items-center gap-1.5 font-bold">
+              <AlertTriangle className="h-4 w-4 text-red-600" />
+              Safety Alert Detected in Chat
+            </p>
+            <ul className="mt-1 list-disc space-y-0.5 pl-5">
+              {scamAlerts.map((w, idx) => (
+                <li key={idx}>{w}</li>
+              ))}
+            </ul>
           </div>
         )}
 
@@ -474,14 +540,20 @@ export function ConversationRoom({ conversationId }: { conversationId: string })
         ) : (
           <div className="space-y-3 border-t border-surface-border bg-white p-4">
             <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                onClick={() => setShowOfferBox((v) => !v)}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-accent-50 px-3 py-1.5 text-xs font-semibold text-accent-700 hover:bg-accent-100"
-              >
-                <HandCoins className="h-3.5 w-3.5" />
-                {showOfferBox ? 'Hide Offer Form' : 'Make New Offer'}
-              </button>
+              {listing.isNegotiable ? (
+                <button
+                  type="button"
+                  onClick={() => setShowOfferBox((v) => !v)}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-accent-50 px-3 py-1.5 text-xs font-semibold text-accent-700 hover:bg-accent-100"
+                >
+                  <HandCoins className="h-3.5 w-3.5" />
+                  {showOfferBox ? 'Hide Offer Form' : 'Make New Offer'}
+                </button>
+              ) : (
+                <span className="inline-flex items-center rounded-xl bg-surface-muted px-3 py-1.5 text-xs font-semibold text-ink-muted">
+                  Firm price (offers off)
+                </span>
+              )}
 
               {isSeller && (
                 <>
@@ -504,6 +576,26 @@ export function ConversationRoom({ conversationId }: { conversationId: string })
                 </>
               )}
             </div>
+
+            {isSeller && (
+              <div className="flex flex-wrap gap-1.5">
+                {[
+                  'Yes, available for inspection.',
+                  'Price is slightly negotiable on inspection.',
+                  'Confirm transfer in your bank app on meetup.',
+                ].map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    disabled={sending}
+                    onClick={() => handleSendQuickReply(preset)}
+                    className="rounded-full border border-surface-border bg-surface px-2.5 py-1 text-[11px] font-medium text-ink-muted hover:bg-surface-muted hover:text-ink"
+                  >
+                    {preset}
+                  </button>
+                ))}
+              </div>
+            )}
 
             {showOfferBox && (
               <form
@@ -608,6 +700,7 @@ export function ConversationRoom({ conversationId }: { conversationId: string })
                   countered: 'bg-surface-muted text-ink-muted border-surface-border',
                   declined: 'bg-red-50 text-red-700 border-red-200',
                   withdrawn: 'bg-surface-muted text-ink-subtle border-surface-border',
+                  expired: 'bg-surface-muted text-ink-subtle border-surface-border',
                 };
 
                 return (
@@ -719,6 +812,53 @@ export function ConversationRoom({ conversationId }: { conversationId: string })
             )}
           </div>
         </div>
+
+        {/* Interaction-Gated Seller Review */}
+        {canLeaveReview && (
+          <form
+            onSubmit={handleSubmitReview}
+            className="space-y-3 rounded-3xl border border-surface-border bg-white p-4 shadow-card"
+          >
+            <h3 className="flex items-center gap-1.5 font-display text-base font-bold text-ink">
+              <Star className="h-4 w-4 fill-accent-500 text-accent-500" />
+              Rate {seller.businessName || seller.fullName}
+            </h3>
+            <p className="text-[11px] text-ink-muted">
+              Reviews are enabled after genuine chat/offer interactions.
+            </p>
+            <div className="flex gap-1.5">
+              {[1, 2, 3, 4, 5].map((n) => (
+                <button
+                  key={n}
+                  type="button"
+                  onClick={() => setReviewRating(n)}
+                  className={`flex h-8 w-8 items-center justify-center rounded-lg border text-xs font-bold ${
+                    n <= reviewRating
+                      ? 'border-accent-500 bg-accent-50 text-accent-700'
+                      : 'border-surface-border bg-surface text-ink-muted'
+                  }`}
+                >
+                  {n}★
+                </button>
+              ))}
+            </div>
+            <textarea
+              rows={2}
+              required
+              value={reviewComment}
+              onChange={(e) => setReviewComment(e.target.value)}
+              placeholder="How was communication, item accuracy, or meetup?"
+              className="w-full rounded-xl border border-surface-border bg-surface p-2.5 text-xs"
+            />
+            {reviewMsg && <p className="text-xs font-semibold text-brand-700">{reviewMsg}</p>}
+            <button
+              type="submit"
+              className="h-9 w-full rounded-xl bg-brand-600 text-xs font-semibold text-white hover:bg-brand-700"
+            >
+              Submit Seller Review
+            </button>
+          </form>
+        )}
       </aside>
 
       {/* Report User Modal */}

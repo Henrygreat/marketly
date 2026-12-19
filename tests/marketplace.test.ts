@@ -1,10 +1,15 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { NextRequest } from 'next/server';
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
+import { POST as externalVerifyPost } from '@/app/api/verification/external/route';
 import { normalizeNigerianPhone, formatNigerianPhoneDisplay } from '@/lib/nigeria';
+import { detectChatScamRisk } from '@/lib/scam-guard';
 import { listingMatchesSavedSearch } from '@/lib/server/matching';
 import { RateLimitError } from '@/lib/server/rate-limit';
 import { AppError, localStore } from '@/lib/server/store';
+import { applySponsoredSlotCap } from '@/lib/server/trust-rules';
 import type { Listing, SavedSearch } from '@/lib/types';
 
 const DB_FILE = path.join(process.cwd(), '.local-data', 'marketly-db.json');
@@ -49,6 +54,7 @@ describe('Saved Search Attribute Matching', () => {
     condition: 'foreign_used',
     priceNgn: 14500000,
     previousPriceNgn: null,
+    minOfferNgn: null,
     isNegotiable: true,
     state: 'Lagos',
     city: 'Lekki',
@@ -247,5 +253,223 @@ describe('Marketplace Permissions, Offers, Alerts & Moderation', () => {
     expect(() => localStore.loginWithCredentials('funke.balogun@example.ng', 'Marketly123!')).toThrow(
       AppError
     );
+
+    // Suspended user submits appeal and admin approves it
+    const appeal = localStore.submitAppeal(null, {
+      emailOrPhone: 'funke.balogun@example.ng',
+      password: 'Marketly123!',
+      reason: 'Account reinstatement',
+      message: 'My account was flagged during testing, please reinstate.',
+    });
+    expect(appeal.status).toBe('open');
+
+    localStore.performAdminAction('user-kemi-admin', {
+      action: 'resolve_appeal',
+      appealId: appeal.id,
+      appealDecision: 'approved',
+      reason: 'Verified user appeal approved',
+    });
+    expect(localStore.loginWithCredentials('funke.balogun@example.ng', 'Marketly123!').id).toBe(
+      'user-funke'
+    );
+  });
+
+  it('supports HMAC-signed external verification webhook and awards Verified badge', async () => {
+    const secret = 'test-external-verifier-secret';
+    process.env.MARKETLY_VERIFICATION_WEBHOOK_SECRET = secret;
+
+    expect(localStore.getProfile('user-funke')?.externalVerified).toBe(false);
+
+    const payload = JSON.stringify({
+      email: 'funke.balogun@example.ng',
+      verified: true,
+      referenceId: 'EXT-KYC-9001',
+    });
+    const sig = crypto.createHmac('sha256', secret).update(payload).digest('hex');
+
+    // Bad signature rejected with 401
+    const badReq = new NextRequest('http://localhost:3007/api/verification/external', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Marketly-Signature': 'sha256=bad' },
+      body: payload,
+    });
+    const badRes = await externalVerifyPost(badReq);
+    expect(badRes.status).toBe(401);
+
+    // Valid HMAC signature grants externalVerified badge
+    const goodReq = new NextRequest('http://localhost:3007/api/verification/external', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Marketly-Signature': `sha256=${sig}` },
+      body: payload,
+    });
+    const goodRes = await externalVerifyPost(goodReq);
+    expect(goodRes.status).toBe(200);
+    const body = await goodRes.json();
+    expect(body.user.externalVerified).toBe(true);
+    expect(body.user.externalVerificationRef).toBe('EXT-KYC-9001');
+  });
+
+  it('enforces unique +234 numbers, high-risk category gates, duplicate throttle, and price anomaly holds', () => {
+    // Duplicate +234 phone rejected
+    expect(() =>
+      localStore.registerUser({
+        fullName: 'Duplicate Phone',
+        email: 'dup.phone@example.ng',
+        phone: '+2348034567890', // Chinedu's number
+        password: 'Password123',
+        state: 'Lagos',
+        city: 'Ikeja',
+      })
+    ).toThrow(AppError);
+
+    // New unverified user cannot publish directly in high-risk category (phones)
+    const freshUser = localStore.registerUser({
+      fullName: 'New Unverified User',
+      email: 'new.user@example.ng',
+      phone: '+2348071112223',
+      password: 'Password123',
+      state: 'Lagos',
+      city: 'Ikeja',
+    });
+    expect(() =>
+      localStore.createListing(freshUser.id, {
+        title: 'iPhone 15 Pro Max Brand New',
+        description: 'Testing high risk phone verification gate.',
+        category: 'phones',
+        condition: 'brand_new',
+        priceNgn: 1400000,
+        isNegotiable: true,
+        state: 'Lagos',
+        city: 'Ikeja',
+        area: 'Ikeja',
+        attributes: { brand: 'Apple', model: 'iPhone 15 Pro Max', storage_gb: '256' },
+        photos: [],
+        status: 'active',
+      })
+    ).toThrow(AppError);
+
+    // Price anomaly puts suspiciously cheap vehicle into pending_review until admin approves
+    const anomalyCar = localStore.createListing('user-tunde', {
+      title: '2020 Lexus RX 350 Clean',
+      description: 'Suspiciously low price test listing.',
+      category: 'vehicles',
+      condition: 'foreign_used',
+      priceNgn: 50000,
+      isNegotiable: true,
+      state: 'Lagos',
+      city: 'Lekki',
+      area: 'Lekki Phase 1',
+      attributes: { make: 'Lexus', model: 'RX 350', year: 2020, mileage_km: 40000, transmission: 'Automatic' },
+      photos: [],
+      status: 'active',
+    });
+    expect(anomalyCar.status).toBe('pending_review');
+    expect(localStore.getListingById(anomalyCar.id, 'user-funke', false)).toBeNull();
+
+    localStore.performAdminAction('user-kemi-admin', {
+      action: 'approve_listing',
+      targetListingId: anomalyCar.id,
+      reason: 'Verified promotional clearance price',
+    });
+    expect(localStore.getListingById(anomalyCar.id, 'user-funke', false)?.status).toBe('active');
+
+    // Duplicate title in same city within 24h blocked
+    expect(() =>
+      localStore.createListing('user-tunde', {
+        title: '2020 Lexus RX 350 Clean',
+        description: 'Duplicate listing test in same city.',
+        category: 'vehicles',
+        condition: 'foreign_used',
+        priceNgn: 25000000,
+        isNegotiable: true,
+        state: 'Lagos',
+        city: 'Lekki',
+        area: 'Lekki Phase 1',
+        attributes: { make: 'Lexus', model: 'RX 350', year: 2020, mileage_km: 40000, transmission: 'Automatic' },
+        photos: [],
+        status: 'active',
+      })
+    ).toThrow(AppError);
+  });
+
+  it('enforces firm prices, minOfferNgn, interaction-gated reviews, callbacks, scam detection, and sponsored cap', () => {
+    // Firm price listing rejects offers
+    expect(() =>
+      localStore.startOrGetConversation('user-amina', {
+        listingId: 'lst-ecoflow-delta', // isNegotiable: false
+        offerAmountNgn: 1000000,
+      })
+    ).toThrow(AppError);
+
+    // minOfferNgn rejects lowballs
+    expect(() =>
+      localStore.startOrGetConversation('user-funke', {
+        listingId: 'lst-lshape-sofa', // minOfferNgn: 340000
+        offerAmountNgn: 200000,
+      })
+    ).toThrow(AppError);
+
+    // Interaction-gated seller review + seller reply
+    const conv = localStore.startOrGetConversation('user-funke', {
+      listingId: 'lst-lshape-sofa',
+      initialMessage: 'Hello, is the sofa still available?',
+    });
+    expect(() =>
+      localStore.submitSellerReview('user-funke', {
+        conversationId: conv.conversation.id,
+        rating: 5,
+        comment: 'Too early before reply',
+      })
+    ).toThrow(AppError);
+
+    localStore.sendMessage('user-amina', conv.conversation.id, 'Yes, available in Wuse II.');
+    const review = localStore.submitSellerReview('user-funke', {
+      conversationId: conv.conversation.id,
+      rating: 5,
+      comment: 'Fast reply and clear collection location.',
+    });
+    expect(review.rating).toBe(5);
+    const replied = localStore.replyToSellerReview('user-amina', review.id, 'Thank you!');
+    expect(replied.sellerReply).toBe('Thank you!');
+
+    // Callback request creates alert and seller updates status
+    const cb = localStore.createCallbackRequest('user-funke', {
+      listingId: 'lst-lshape-sofa',
+      name: 'Funke Balogun',
+      phone: '08187766554',
+      preferredTime: '2pm today',
+    });
+    expect(cb.status).toBe('pending');
+    const updatedCb = localStore.updateCallbackRequestStatus('user-amina', cb.id, 'called');
+    expect(updatedCb.status).toBe('called');
+
+    // Scam risk detection
+    expect(detectChatScamRisk('Please pay waybill fee first before dispatch').flagged).toBe(true);
+    expect(detectChatScamRisk('I sent a bank alert screenshot, driver coming to pick up').flagged).toBe(true);
+    expect(detectChatScamRisk('Can we meet at Ikeja City Mall at 2pm?').flagged).toBe(false);
+
+    // Sponsored slot cap keeps at most 2 sponsored items ahead of organic items
+    const items = [
+      { id: '1', isPromoted: true, promotedUntil: null },
+      { id: '2', isPromoted: true, promotedUntil: null },
+      { id: '3', isPromoted: true, promotedUntil: null },
+      { id: '4', isPromoted: false, promotedUntil: null },
+    ];
+    const capped = applySponsoredSlotCap(items, 2);
+    expect(capped.map((i) => i.id)).toEqual(['1', '2', '3', '4']);
+    const mixed = [
+      { id: 'org1', isPromoted: false, promotedUntil: null },
+      { id: 'p1', isPromoted: true, promotedUntil: null },
+      { id: 'p2', isPromoted: true, promotedUntil: null },
+      { id: 'p3', isPromoted: true, promotedUntil: null },
+      { id: 'org2', isPromoted: false, promotedUntil: null },
+    ];
+    expect(applySponsoredSlotCap(mixed, 2).map((i) => i.id)).toEqual([
+      'p1',
+      'p2',
+      'org1',
+      'p3',
+      'org2',
+    ]);
   });
 });

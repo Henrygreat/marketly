@@ -15,6 +15,8 @@ const updateProfileSchema = z.object({
   businessName: z.string().nullable().optional(),
   businessBio: z.string().nullable().optional(),
   openingHours: z.string().nullable().optional(),
+  websiteUrl: z.string().nullable().optional(),
+  instagramHandle: z.string().nullable().optional(),
 });
 
 export async function PATCH(req: NextRequest) {
