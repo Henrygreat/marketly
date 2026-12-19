@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600" fill="none">
+  <rect width="800" height="600" fill="#FBF3E8"/>
+  <rect y="430" width="800" height="170" fill="#DFD1BC"/>
+  <rect x="150" y="175" width="500" height="265" rx="14" fill="#FFFDF9" stroke="#C5A880" stroke-width="6"/>
+  <path d="M125 185L400 75l275 110H125z" fill="#D15A18"/>
+  <rect x="210" y="240" width="110" height="90" rx="8" fill="#BEE0D1" stroke="#7AA591" stroke-width="4"/>
+  <rect x="480" y="240" width="110" height="90" rx="8" fill="#BEE0D1" stroke="#7AA591" stroke-width="4"/>
+  <rect x="358" y="285" width="84" height="155" rx="6" fill="#0E6B47"/>
+  <text x="400" y="510" text-anchor="middle" font-family="system-ui, sans-serif" font-size="22" font-weight="700" fill="#4A3925">2-Bedroom Apartment • Wuse Zone 4, Abuja</text>
+</svg>

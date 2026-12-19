@@ -1,0 +1,2198 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { Pool, type PoolClient } from 'pg';
+import type {
+  BuyerRequest,
+  BuyerRequestResponse,
+  CategorySlug,
+  ChatMessage,
+  Conversation,
+  ConversationDetail,
+  Listing,
+  ListingCondition,
+  ListingPhoto,
+  ListingStatus,
+  ListingWithSeller,
+  MarketAlert,
+  ModerationAuditLog,
+  ModerationReport,
+  Offer,
+  Profile,
+  PublicSellerProfile,
+  SavedSearch,
+} from '@/lib/types';
+import { formatNaira } from '@/lib/format';
+import { normalizeNigerianPhone } from '@/lib/nigeria';
+import { hashCode, hashPassword, verifyPassword } from './auth';
+import { AppError } from './errors';
+import { listingMatchesSavedSearch, matchesAttributeFilters } from './matching';
+import { deliverVerificationCode } from './notifications';
+import { RATE_LIMIT_RULES, RateLimitError, type RateLimitRule } from './rate-limit';
+import { createInitialSeedDatabase } from './seed-data';
+import type { SearchListingsParams } from './store';
+
+let poolInstance: Pool | null = null;
+let initPromise: Promise<void> | null = null;
+
+function getPool(): Pool {
+  if (!poolInstance) {
+    const connectionString = process.env.DATABASE_URL;
+    if (!connectionString) {
+      throw new AppError('DATABASE_URL is not configured.', 500);
+    }
+    const useSsl =
+      process.env.DATABASE_SSL === 'true' ||
+      connectionString.includes('sslmode=require');
+
+    poolInstance = new Pool({
+      connectionString,
+      ssl: useSsl ? { rejectUnauthorized: false } : undefined,
+      max: 15,
+      idleTimeoutMillis: 30_000,
+    });
+  }
+  return poolInstance;
+}
+
+async function runSchemaAndSeed(client: PoolClient, forceSeed = false): Promise<void> {
+  const migrationPath = path.join(process.cwd(), 'migrations', 'postgres', '001_initial.sql');
+  const sql = fs.readFileSync(migrationPath, 'utf8');
+  await client.query(sql);
+
+  const shouldSeed = forceSeed || process.env.SEED_DEMO_DATA !== 'false';
+  if (!shouldSeed) return;
+
+  const { rows } = await client.query<{ count: string }>(
+    'select count(*)::text as count from public.profiles'
+  );
+  if (Number(rows[0]?.count ?? '0') > 0 && !forceSeed) return;
+
+  const seed = createInitialSeedDatabase();
+
+  for (const p of seed.profiles) {
+    await client.query(
+      `insert into public.profiles (
+        id, full_name, email, password_hash, phone_e164, phone_public, account_type,
+        business_name, business_slug, business_bio, opening_hours, state, city, area,
+        avatar_url, phone_verified, email_verified, id_verified, is_admin, is_suspended,
+        suspension_reason, created_at, updated_at
+      ) values (
+        $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$22
+      ) on conflict (id) do nothing`,
+      [
+        p.id,
+        p.fullName,
+        p.email,
+        p.passwordHash,
+        p.phoneE164,
+        p.phonePublic,
+        p.accountType,
+        p.businessName,
+        p.businessSlug,
+        p.businessBio,
+        p.openingHours,
+        p.state,
+        p.city,
+        p.area,
+        p.avatarUrl,
+        p.phoneVerified,
+        p.emailVerified,
+        p.idVerified,
+        p.isAdmin,
+        p.isSuspended,
+        p.suspensionReason,
+        p.createdAt,
+      ]
+    );
+  }
+
+  for (const l of seed.listings) {
+    await client.query(
+      `insert into public.listings (
+        id, seller_id, title, description, category, condition, price_ngn, previous_price_ngn,
+        is_negotiable, state, city, area, attributes, photos, status, views_count, saves_count,
+        enquiries_count, is_promoted, promoted_until, renewed_at, created_at, updated_at
+      ) values (
+        $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23
+      ) on conflict (id) do nothing`,
+      [
+        l.id,
+        l.sellerId,
+        l.title,
+        l.description,
+        l.category,
+        l.condition,
+        l.priceNgn,
+        l.previousPriceNgn,
+        l.isNegotiable,
+        l.state,
+        l.city,
+        l.area,
+        JSON.stringify(l.attributes),
+        JSON.stringify(l.photos),
+        l.status,
+        l.viewsCount,
+        l.savesCount,
+        l.enquiriesCount,
+        l.isPromoted,
+        l.promotedUntil,
+        l.renewedAt,
+        l.createdAt,
+        l.updatedAt,
+      ]
+    );
+  }
+
+  for (const s of seed.savedListings) {
+    await client.query(
+      `insert into public.saved_listings (user_id, listing_id, created_at)
+       values ($1, $2, $3) on conflict do nothing`,
+      [s.userId, s.listingId, s.createdAt]
+    );
+  }
+
+  for (const ss of seed.savedSearches) {
+    await client.query(
+      `insert into public.saved_searches (
+        id, user_id, name, query, category, state, city, min_price, max_price, condition,
+        attributes, notify_in_app, created_at
+      ) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) on conflict (id) do nothing`,
+      [
+        ss.id,
+        ss.userId,
+        ss.name,
+        ss.query,
+        ss.category,
+        ss.state,
+        ss.city,
+        ss.minPrice,
+        ss.maxPrice,
+        ss.condition,
+        JSON.stringify(ss.attributes),
+        ss.notifyInApp,
+        ss.createdAt,
+      ]
+    );
+  }
+
+  for (const a of seed.alerts) {
+    await client.query(
+      `insert into public.alerts (
+        id, user_id, type, title, body, listing_id, saved_search_id, is_read, created_at
+      ) values ($1,$2,$3,$4,$5,$6,$7,$8,$9) on conflict (id) do nothing`,
+      [
+        a.id,
+        a.userId,
+        a.type,
+        a.title,
+        a.body,
+        a.listingId,
+        a.savedSearchId,
+        a.isRead,
+        a.createdAt,
+      ]
+    );
+  }
+
+  for (const br of seed.buyerRequests) {
+    await client.query(
+      `insert into public.buyer_requests (
+        id, buyer_id, title, category, max_budget_ngn, state, city, description, status, created_at
+      ) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) on conflict (id) do nothing`,
+      [
+        br.id,
+        br.buyerId,
+        br.title,
+        br.category,
+        br.maxBudgetNgn,
+        br.state,
+        br.city,
+        br.description,
+        br.status,
+        br.createdAt,
+      ]
+    );
+  }
+}
+
+export async function ensurePostgresReady(): Promise<Pool> {
+  const pool = getPool();
+  if (!initPromise && process.env.AUTO_MIGRATE !== 'false') {
+    initPromise = (async () => {
+      const client = await pool.connect();
+      try {
+        await runSchemaAndSeed(client, false);
+      } finally {
+        client.release();
+      }
+    })().catch((err) => {
+      initPromise = null;
+      throw err;
+    });
+  }
+  if (initPromise) await initPromise;
+  return pool;
+}
+
+export async function migratePostgresExplicit(seedDemo: boolean): Promise<void> {
+  const pool = getPool();
+  const client = await pool.connect();
+  try {
+    await runSchemaAndSeed(client, seedDemo);
+  } finally {
+    client.release();
+  }
+}
+
+type DbRow = Record<string, any>;
+
+function mapProfile(r: DbRow): Profile {
+  return {
+    id: r.id,
+    fullName: r.full_name,
+    email: r.email,
+    phoneE164: r.phone_e164,
+    phonePublic: Boolean(r.phone_public),
+    accountType: r.account_type,
+    businessName: r.business_name,
+    businessSlug: r.business_slug,
+    businessBio: r.business_bio,
+    openingHours: r.opening_hours,
+    state: r.state,
+    city: r.city,
+    area: r.area,
+    avatarUrl: r.avatar_url,
+    phoneVerified: Boolean(r.phone_verified),
+    emailVerified: Boolean(r.email_verified),
+    idVerified: Boolean(r.id_verified),
+    isAdmin: Boolean(r.is_admin),
+    isSuspended: Boolean(r.is_suspended),
+    suspensionReason: r.suspension_reason,
+    createdAt: new Date(r.created_at).toISOString(),
+  };
+}
+
+function mapPublicSeller(r: DbRow, includePhone = false): PublicSellerProfile {
+  return {
+    id: r.id,
+    fullName: r.full_name,
+    accountType: r.account_type,
+    businessName: r.business_name,
+    businessSlug: r.business_slug,
+    businessBio: r.business_bio,
+    openingHours: r.opening_hours,
+    state: r.state,
+    city: r.city,
+    area: r.area,
+    avatarUrl: r.avatar_url,
+    phoneVerified: Boolean(r.phone_verified),
+    emailVerified: Boolean(r.email_verified),
+    idVerified: Boolean(r.id_verified),
+    isSuspended: Boolean(r.is_suspended),
+    createdAt: new Date(r.created_at).toISOString(),
+    phoneE164: includePhone || r.phone_public ? r.phone_e164 : null,
+  };
+}
+
+function mapListing(r: DbRow): Listing {
+  return {
+    id: r.id,
+    sellerId: r.seller_id,
+    title: r.title,
+    description: r.description,
+    category: r.category,
+    condition: r.condition,
+    priceNgn: Number(r.price_ngn),
+    previousPriceNgn: r.previous_price_ngn !== null ? Number(r.previous_price_ngn) : null,
+    isNegotiable: Boolean(r.is_negotiable),
+    state: r.state,
+    city: r.city,
+    area: r.area,
+    attributes: (r.attributes ?? {}) as Record<string, string | number | boolean | null>,
+    photos: (r.photos ?? []) as ListingPhoto[],
+    status: r.status,
+    viewsCount: Number(r.views_count),
+    savesCount: Number(r.saves_count),
+    enquiriesCount: Number(r.enquiries_count),
+    isPromoted: Boolean(r.is_promoted),
+    promotedUntil: r.promoted_until ? new Date(r.promoted_until).toISOString() : null,
+    renewedAt: new Date(r.renewed_at).toISOString(),
+    createdAt: new Date(r.created_at).toISOString(),
+    updatedAt: new Date(r.updated_at).toISOString(),
+  };
+}
+
+function mapSavedSearch(r: DbRow): SavedSearch {
+  return {
+    id: r.id,
+    userId: r.user_id,
+    name: r.name,
+    query: r.query ?? '',
+    category: (r.category ?? '') as CategorySlug | '',
+    state: r.state ?? '',
+    city: r.city ?? '',
+    minPrice: r.min_price !== null ? Number(r.min_price) : null,
+    maxPrice: r.max_price !== null ? Number(r.max_price) : null,
+    condition: (r.condition ?? '') as ListingCondition | '',
+    attributes: (r.attributes ?? {}) as Record<string, string>,
+    notifyInApp: Boolean(r.notify_in_app),
+    createdAt: new Date(r.created_at).toISOString(),
+  };
+}
+
+function mapOffer(r: DbRow): Offer {
+  return {
+    id: r.id,
+    conversationId: r.conversation_id,
+    listingId: r.listing_id,
+    buyerId: r.buyer_id,
+    sellerId: r.seller_id,
+    amountNgn: Number(r.amount_ngn),
+    proposedBy: r.proposed_by,
+    note: r.note,
+    status: r.status,
+    parentOfferId: r.parent_offer_id,
+    createdAt: new Date(r.created_at).toISOString(),
+    updatedAt: new Date(r.updated_at).toISOString(),
+  };
+}
+
+function mapMessage(r: DbRow): ChatMessage {
+  return {
+    id: r.id,
+    conversationId: r.conversation_id,
+    senderId: r.sender_id,
+    kind: r.kind,
+    body: r.body,
+    offerId: r.offer_id,
+    createdAt: new Date(r.created_at).toISOString(),
+  };
+}
+
+async function requireActiveUser(pool: Pool, userId: string | null): Promise<Profile> {
+  if (!userId) {
+    throw new AppError('Authentication required. Please sign in to continue.', 401);
+  }
+  const { rows } = await pool.query('select * from public.profiles where id = $1', [userId]);
+  if (!rows[0]) throw new AppError('Account not found.', 401);
+  const profile = mapProfile(rows[0]);
+  if (profile.isSuspended) {
+    throw new AppError(
+      `Your account is suspended${profile.suspensionReason ? `: ${profile.suspensionReason}` : '.'}`,
+      403
+    );
+  }
+  return profile;
+}
+
+async function requireAdminUser(pool: Pool, userId: string | null): Promise<Profile> {
+  const user = await requireActiveUser(pool, userId);
+  if (!user.isAdmin) throw new AppError('Moderator permissions required.', 403);
+  return user;
+}
+
+async function enforcePgRateLimit(
+  pool: Pool,
+  userId: string,
+  action: RateLimitRule['action']
+): Promise<void> {
+  const rule = RATE_LIMIT_RULES[action];
+  const cutoff = new Date(Date.now() - rule.windowMs).toISOString();
+  const { rows } = await pool.query<{ count: string }>(
+    `select count(*)::text as count from public.rate_limit_events
+     where user_id = $1 and action = $2 and created_at > $3`,
+    [userId, action, cutoff]
+  );
+  if (Number(rows[0]?.count ?? '0') >= rule.maxRequests) {
+    throw new RateLimitError(
+      `Too many requests for ${action.replace('_', ' ')}. Please wait a moment and try again.`,
+      Math.ceil(rule.windowMs / 1000)
+    );
+  }
+  await pool.query(
+    'insert into public.rate_limit_events (user_id, action) values ($1, $2)',
+    [userId, action]
+  );
+}
+
+async function triggerSavedSearchAlerts(pool: Pool, listing: Listing): Promise<void> {
+  if (listing.status !== 'active') return;
+  const { rows } = await pool.query(
+    'select * from public.saved_searches where notify_in_app = true and user_id <> $1',
+    [listing.sellerId]
+  );
+  for (const row of rows) {
+    const ss = mapSavedSearch(row);
+    if (!listingMatchesSavedSearch(listing, ss)) continue;
+    const exists = await pool.query(
+      `select 1 from public.alerts
+       where user_id = $1 and listing_id = $2 and saved_search_id = $3 and type = 'saved_search_match'`,
+      [ss.userId, listing.id, ss.id]
+    );
+    if (exists.rowCount && exists.rowCount > 0) continue;
+    await pool.query(
+      `insert into public.alerts (id, user_id, type, title, body, listing_id, saved_search_id)
+       values ($1,$2,'saved_search_match',$3,$4,$5,$6)`,
+      [
+        `alt-${crypto.randomUUID().slice(0, 8)}`,
+        ss.userId,
+        `New match for "${ss.name}"`,
+        `${listing.title} — ${formatNaira(listing.priceNgn)} in ${listing.city}, ${listing.state}.`,
+        listing.id,
+        ss.id,
+      ]
+    );
+  }
+}
+
+async function triggerPriceDropAlerts(
+  pool: Pool,
+  listing: Listing,
+  oldPrice: number,
+  newPrice: number
+): Promise<void> {
+  if (newPrice >= oldPrice) return;
+  const { rows } = await pool.query<{ user_id: string }>(
+    'select user_id from public.saved_listings where listing_id = $1 and user_id <> $2',
+    [listing.id, listing.sellerId]
+  );
+  for (const r of rows) {
+    await pool.query(
+      `insert into public.alerts (id, user_id, type, title, body, listing_id)
+       values ($1,$2,'price_drop',$3,$4,$5)`,
+      [
+        `alt-${crypto.randomUUID().slice(0, 8)}`,
+        r.user_id,
+        `Price dropped on ${listing.title}`,
+        `Reduced from ${formatNaira(oldPrice)} to ${formatNaira(newPrice)}.`,
+        listing.id,
+      ]
+    );
+  }
+}
+
+async function buildConversationDetailPg(
+  pool: Pool,
+  conversationId: string,
+  viewerId: string
+): Promise<ConversationDetail | null> {
+  const convRes = await pool.query('select * from public.conversations where id = $1', [
+    conversationId,
+  ]);
+  const cRow = convRes.rows[0];
+  if (!cRow) return null;
+  if (cRow.buyer_id !== viewerId && cRow.seller_id !== viewerId) {
+    throw new AppError('You do not have permission to view this conversation.', 403);
+  }
+
+  const [listingRes, buyerRes, sellerRes, msgRes, offerRes, blockRes] = await Promise.all([
+    pool.query('select * from public.listings where id = $1', [cRow.listing_id]),
+    pool.query('select * from public.profiles where id = $1', [cRow.buyer_id]),
+    pool.query('select * from public.profiles where id = $1', [cRow.seller_id]),
+    pool.query(
+      'select * from public.messages where conversation_id = $1 order by created_at asc',
+      [cRow.id]
+    ),
+    pool.query(
+      'select * from public.offers where conversation_id = $1 order by created_at asc',
+      [cRow.id]
+    ),
+    pool.query(
+      `select blocker_id, blocked_id from public.blocks
+       where (blocker_id = $1 and blocked_id = $2) or (blocker_id = $2 and blocked_id = $1)`,
+      [cRow.buyer_id, cRow.seller_id]
+    ),
+  ]);
+
+  if (!listingRes.rows[0] || !buyerRes.rows[0] || !sellerRes.rows[0]) return null;
+  const otherId = cRow.buyer_id === viewerId ? cRow.seller_id : cRow.buyer_id;
+
+  const conversation: Conversation = {
+    id: cRow.id,
+    listingId: cRow.listing_id,
+    buyerId: cRow.buyer_id,
+    sellerId: cRow.seller_id,
+    collectionNote: cRow.collection_note,
+    shareSellerPhone: Boolean(cRow.share_seller_phone),
+    lastMessageAt: new Date(cRow.last_message_at).toISOString(),
+    createdAt: new Date(cRow.created_at).toISOString(),
+  };
+
+  return {
+    conversation,
+    listing: mapListing(listingRes.rows[0]),
+    buyer: mapPublicSeller(buyerRes.rows[0], false),
+    seller: mapPublicSeller(sellerRes.rows[0], Boolean(cRow.share_seller_phone)),
+    messages: msgRes.rows.map(mapMessage),
+    offers: offerRes.rows.map(mapOffer),
+    blockedByMe: blockRes.rows.some((b) => b.blocker_id === viewerId && b.blocked_id === otherId),
+    blockedByOther: blockRes.rows.some((b) => b.blocker_id === otherId && b.blocked_id === viewerId),
+  };
+}
+
+export const postgresStore = {
+  async ping(): Promise<boolean> {
+    const pool = await ensurePostgresReady();
+    await pool.query('select 1');
+    return true;
+  },
+
+  async registerUser(input: {
+    fullName: string;
+    email: string;
+    phone?: string;
+    password: string;
+    state: string;
+    city: string;
+    area?: string;
+    accountType?: 'individual' | 'business';
+    businessName?: string;
+    businessBio?: string;
+    openingHours?: string;
+  }): Promise<Profile> {
+    const pool = await ensurePostgresReady();
+    const emailNorm = input.email.trim().toLowerCase();
+    if (!emailNorm.includes('@')) throw new AppError('Please provide a valid email address.', 400);
+    if (input.password.length < 6) {
+      throw new AppError('Password must be at least 6 characters.', 400);
+    }
+
+    const dup = await pool.query('select 1 from public.profiles where lower(email) = $1', [
+      emailNorm,
+    ]);
+    if (dup.rowCount && dup.rowCount > 0) {
+      throw new AppError('An account with this email already exists.', 409);
+    }
+
+    let phoneE164: string | null = null;
+    if (input.phone && input.phone.trim()) {
+      phoneE164 = normalizeNigerianPhone(input.phone.trim());
+      if (!phoneE164) {
+        throw new AppError(
+          'Enter a valid Nigerian +234 phone number (e.g. +2348031234567 or 08031234567).',
+          400
+        );
+      }
+    }
+
+    const businessName =
+      input.accountType === 'business' && input.businessName?.trim()
+        ? input.businessName.trim()
+        : null;
+    const baseSlug = businessName
+      ? businessName
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/^-|-$/g, '')
+      : null;
+
+    let businessSlug = baseSlug;
+    if (baseSlug) {
+      const slugExists = await pool.query(
+        'select 1 from public.profiles where business_slug = $1',
+        [baseSlug]
+      );
+      if (slugExists.rowCount && slugExists.rowCount > 0) {
+        businessSlug = `${baseSlug}-${crypto.randomBytes(2).toString('hex')}`;
+      }
+    }
+
+    const id = `user-${crypto.randomUUID().slice(0, 8)}`;
+    const { rows } = await pool.query(
+      `insert into public.profiles (
+        id, full_name, email, password_hash, phone_e164, account_type,
+        business_name, business_slug, business_bio, opening_hours, state, city, area
+      ) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) returning *`,
+      [
+        id,
+        input.fullName.trim(),
+        emailNorm,
+        hashPassword(input.password),
+        phoneE164,
+        input.accountType ?? 'individual',
+        businessName,
+        businessSlug,
+        input.businessBio?.trim() || null,
+        input.openingHours?.trim() || null,
+        input.state,
+        input.city,
+        input.area?.trim() || input.city,
+      ]
+    );
+    return mapProfile(rows[0]);
+  },
+
+  async loginWithCredentials(emailOrPhone: string, password: string): Promise<Profile> {
+    const pool = await ensurePostgresReady();
+    const raw = emailOrPhone.trim();
+    const normalizedPhone = normalizeNigerianPhone(raw);
+    const { rows } = await pool.query(
+      `select * from public.profiles
+       where lower(email) = lower($1) or ($2::text is not null and phone_e164 = $2)
+       limit 1`,
+      [raw, normalizedPhone]
+    );
+    const user = rows[0];
+    if (!user || !verifyPassword(password, user.password_hash)) {
+      throw new AppError('Invalid email/phone or password.', 401);
+    }
+    const profile = mapProfile(user);
+    if (profile.isSuspended) {
+      throw new AppError(
+        `This account has been suspended${profile.suspensionReason ? `: ${profile.suspensionReason}` : '.'}`,
+        403
+      );
+    }
+    return profile;
+  },
+
+  async getProfile(userId: string): Promise<Profile | null> {
+    const pool = await ensurePostgresReady();
+    const { rows } = await pool.query('select * from public.profiles where id = $1', [userId]);
+    return rows[0] ? mapProfile(rows[0]) : null;
+  },
+
+  async getDemoDirectory() {
+    const pool = await ensurePostgresReady();
+    const { rows } = await pool.query(
+      `select id, full_name, email, account_type, business_name, city, state, is_admin
+       from public.profiles order by created_at asc limit 5`
+    );
+    return rows.map((p) => ({
+      id: p.id as string,
+      fullName: p.full_name as string,
+      email: p.email as string,
+      roleLabel: p.is_admin
+        ? 'Moderator / Admin'
+        : p.business_name
+          ? `Business Seller (${p.business_name})`
+          : `Member (${p.city}, ${p.state})`,
+      accountType: p.account_type as 'individual' | 'business',
+      isAdmin: Boolean(p.is_admin),
+    }));
+  },
+
+  async updateOwnProfile(
+    userId: string | null,
+    updates: {
+      fullName?: string;
+      phone?: string;
+      phonePublic?: boolean;
+      state?: string;
+      city?: string;
+      area?: string;
+      accountType?: 'individual' | 'business';
+      businessName?: string | null;
+      businessBio?: string | null;
+      openingHours?: string | null;
+    }
+  ): Promise<Profile> {
+    const pool = await ensurePostgresReady();
+    const current = await requireActiveUser(pool, userId);
+
+    let nextPhone = current.phoneE164;
+    let nextPhoneVerified = current.phoneVerified;
+    if (updates.phone !== undefined) {
+      if (!updates.phone.trim()) {
+        nextPhone = null;
+        nextPhoneVerified = false;
+      } else {
+        const parsed = normalizeNigerianPhone(updates.phone.trim());
+        if (!parsed) throw new AppError('Invalid Nigerian +234 phone number.', 400);
+        if (parsed !== current.phoneE164) {
+          nextPhone = parsed;
+          nextPhoneVerified = false;
+        }
+      }
+    }
+
+    const nextBizName =
+      updates.businessName !== undefined
+        ? updates.businessName?.trim() || null
+        : current.businessName;
+    let nextSlug = current.businessSlug;
+    if (nextBizName && !nextSlug) {
+      const baseSlug = nextBizName
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '');
+      const clash = await pool.query(
+        'select 1 from public.profiles where business_slug = $1 and id <> $2',
+        [baseSlug, current.id]
+      );
+      nextSlug =
+        clash.rowCount && clash.rowCount > 0
+          ? `${baseSlug}-${crypto.randomBytes(2).toString('hex')}`
+          : baseSlug;
+    }
+
+    const { rows } = await pool.query(
+      `update public.profiles set
+        full_name = $2,
+        phone_e164 = $3,
+        phone_verified = $4,
+        phone_public = $5,
+        state = $6,
+        city = $7,
+        area = $8,
+        account_type = $9,
+        business_name = $10,
+        business_slug = $11,
+        business_bio = $12,
+        opening_hours = $13,
+        updated_at = now()
+       where id = $1 returning *`,
+      [
+        current.id,
+        updates.fullName !== undefined ? updates.fullName.trim() : current.fullName,
+        nextPhone,
+        nextPhoneVerified,
+        updates.phonePublic !== undefined ? updates.phonePublic : current.phonePublic,
+        updates.state ?? current.state,
+        updates.city ?? current.city,
+        updates.area !== undefined ? updates.area.trim() || null : current.area,
+        updates.accountType ?? current.accountType,
+        nextBizName,
+        nextSlug,
+        updates.businessBio !== undefined
+          ? updates.businessBio?.trim() || null
+          : current.businessBio,
+        updates.openingHours !== undefined
+          ? updates.openingHours?.trim() || null
+          : current.openingHours,
+      ]
+    );
+    return mapProfile(rows[0]);
+  },
+
+  async requestVerificationChallenge(
+    userId: string | null,
+    channel: 'phone' | 'email' | 'id',
+    targetOverride?: string
+  ) {
+    const pool = await ensurePostgresReady();
+    const user = await requireActiveUser(pool, userId);
+    await enforcePgRateLimit(pool, user.id, 'request_verification');
+
+    let target = '';
+    if (channel === 'phone') {
+      const candidate = targetOverride ? normalizeNigerianPhone(targetOverride) : user.phoneE164;
+      if (!candidate) {
+        throw new AppError('Add a valid Nigerian +234 phone number before requesting verification.', 400);
+      }
+      await pool.query('update public.profiles set phone_e164 = $2 where id = $1', [
+        user.id,
+        candidate,
+      ]);
+      target = candidate;
+    } else if (channel === 'email') {
+      target = user.email;
+    } else {
+      target = targetOverride?.trim() || `NIN/CAC Check for ${user.fullName}`;
+    }
+
+    const code = String(crypto.randomInt(100000, 999999));
+    const id = `vch-${crypto.randomUUID().slice(0, 8)}`;
+    const expiresAt = new Date(Date.now() + 15 * 60_000).toISOString();
+
+    await pool.query(
+      `insert into public.verification_challenges (id, user_id, channel, target, code_hash, expires_at)
+       values ($1,$2,$3,$4,$5,$6)`,
+      [id, user.id, channel, target, hashCode(code), expiresAt]
+    );
+
+    const delivery = await deliverVerificationCode({
+      channel,
+      target,
+      code,
+      fullName: user.fullName,
+    });
+
+    return {
+      challengeId: id,
+      channel,
+      target,
+      deliveredExternally: delivery.deliveredExternally,
+      provider: delivery.provider,
+      devHintCode: delivery.devHintCode,
+    };
+  },
+
+  async confirmVerificationChallenge(
+    userId: string | null,
+    challengeId: string,
+    code: string
+  ): Promise<Profile> {
+    const pool = await ensurePostgresReady();
+    const user = await requireActiveUser(pool, userId);
+    const { rows } = await pool.query(
+      'select * from public.verification_challenges where id = $1 and user_id = $2',
+      [challengeId, user.id]
+    );
+    const ch = rows[0];
+    if (!ch) throw new AppError('Verification challenge not found.', 404);
+    if (ch.verified_at) throw new AppError('This verification code was already used.', 400);
+    if (new Date(ch.expires_at).getTime() < Date.now()) {
+      throw new AppError('Verification code expired. Request a new code.', 400);
+    }
+    if (hashCode(code.trim()) !== ch.code_hash) {
+      throw new AppError('Incorrect verification code.', 400);
+    }
+
+    await pool.query('update public.verification_challenges set verified_at = now() where id = $1', [
+      ch.id,
+    ]);
+    const col =
+      ch.channel === 'phone'
+        ? 'phone_verified'
+        : ch.channel === 'email'
+          ? 'email_verified'
+          : 'id_verified';
+    const updated = await pool.query(
+      `update public.profiles set ${col} = true, updated_at = now() where id = $1 returning *`,
+      [user.id]
+    );
+    return mapProfile(updated.rows[0]);
+  },
+
+  async searchListings(params: SearchListingsParams): Promise<ListingWithSeller[]> {
+    const pool = await ensurePostgresReady();
+    const statuses = params.includeStatuses ?? ['active'];
+    const { rows } = await pool.query(
+      `select l.*, row_to_json(p.*) as seller_row
+       from public.listings l
+       join public.profiles p on p.id = l.seller_id
+       where l.status = any($1::text[])
+         and (p.is_suspended = false or l.seller_id = $2)`,
+      [statuses, params.viewerId ?? '']
+    );
+
+    let savedSet = new Set<string>();
+    if (params.viewerId) {
+      const savedRes = await pool.query<{ listing_id: string }>(
+        'select listing_id from public.saved_listings where user_id = $1',
+        [params.viewerId]
+      );
+      savedSet = new Set(savedRes.rows.map((r) => r.listing_id));
+    }
+
+    const now = Date.now();
+    const withinMs =
+      params.postedWithin === '24h'
+        ? 86_400_000
+        : params.postedWithin === '7d'
+          ? 7 * 86_400_000
+          : params.postedWithin === '30d'
+            ? 30 * 86_400_000
+            : null;
+
+    const filtered: ListingWithSeller[] = [];
+    for (const row of rows) {
+      const l = mapListing(row);
+      if (params.sellerId && l.sellerId !== params.sellerId) continue;
+      if (params.category && l.category !== params.category) continue;
+      if (params.state && l.state !== params.state) continue;
+      if (params.city && l.city !== params.city) continue;
+      if (params.condition && l.condition !== params.condition) continue;
+      if (params.minPrice !== null && params.minPrice !== undefined && l.priceNgn < params.minPrice)
+        continue;
+      if (params.maxPrice !== null && params.maxPrice !== undefined && l.priceNgn > params.maxPrice)
+        continue;
+      if (withinMs && now - new Date(l.renewedAt).getTime() > withinMs) continue;
+
+      if (params.query?.trim()) {
+        const q = params.query.trim().toLowerCase();
+        const attrValues = Object.values(l.attributes).join(' ').toLowerCase();
+        const hay = `${l.title} ${l.description} ${l.area} ${l.city} ${l.state} ${attrValues}`.toLowerCase();
+        if (!hay.includes(q)) continue;
+      }
+      if (!matchesAttributeFilters(l.attributes, params.attributes)) continue;
+
+      filtered.push({
+        ...l,
+        seller: mapPublicSeller(row.seller_row),
+        isSaved: savedSet.has(l.id),
+      });
+    }
+
+    const sortMode = params.sort ?? 'newest';
+    filtered.sort((a, b) => {
+      if (sortMode === 'newest') {
+        const aProm = a.isPromoted && (!a.promotedUntil || new Date(a.promotedUntil).getTime() > now);
+        const bProm = b.isPromoted && (!b.promotedUntil || new Date(b.promotedUntil).getTime() > now);
+        if (aProm !== bProm) return aProm ? -1 : 1;
+        return new Date(b.renewedAt).getTime() - new Date(a.renewedAt).getTime();
+      }
+      if (sortMode === 'price_asc') return a.priceNgn - b.priceNgn;
+      return b.priceNgn - a.priceNgn;
+    });
+
+    return filtered;
+  },
+
+  async getListingById(
+    listingId: string,
+    viewerId?: string | null,
+    incrementView = false
+  ): Promise<ListingWithSeller | null> {
+    const pool = await ensurePostgresReady();
+    const { rows } = await pool.query(
+      `select l.*, row_to_json(p.*) as seller_row
+       from public.listings l
+       join public.profiles p on p.id = l.seller_id
+       where l.id = $1`,
+      [listingId]
+    );
+    const row = rows[0];
+    if (!row) return null;
+    const listing = mapListing(row);
+
+    let isAdmin = false;
+    if (viewerId) {
+      const vRes = await pool.query('select is_admin from public.profiles where id = $1', [
+        viewerId,
+      ]);
+      isAdmin = Boolean(vRes.rows[0]?.is_admin);
+    }
+    const isOwnerOrAdmin = Boolean(viewerId && (viewerId === listing.sellerId || isAdmin));
+    if ((listing.status === 'draft' || listing.status === 'removed') && !isOwnerOrAdmin) {
+      return null;
+    }
+    if (row.seller_row.is_suspended && !isOwnerOrAdmin) return null;
+
+    if (incrementView && listing.status === 'active' && viewerId !== listing.sellerId) {
+      await pool.query('update public.listings set views_count = views_count + 1 where id = $1', [
+        listing.id,
+      ]);
+      listing.viewsCount += 1;
+    }
+
+    let isSaved = false;
+    if (viewerId) {
+      const sRes = await pool.query(
+        'select 1 from public.saved_listings where user_id = $1 and listing_id = $2',
+        [viewerId, listing.id]
+      );
+      isSaved = Boolean(sRes.rowCount && sRes.rowCount > 0);
+    }
+
+    return {
+      ...listing,
+      seller: mapPublicSeller(row.seller_row),
+      isSaved,
+    };
+  },
+
+  async getRelatedListings(
+    listing: Listing,
+    viewerId?: string | null,
+    limit = 4
+  ): Promise<ListingWithSeller[]> {
+    const all = await this.searchListings({ category: listing.category, viewerId });
+    return all.filter((item) => item.id !== listing.id).slice(0, limit);
+  },
+
+  async createListing(
+    userId: string | null,
+    input: {
+      title: string;
+      description: string;
+      category: CategorySlug;
+      condition: ListingCondition;
+      priceNgn: number;
+      isNegotiable: boolean;
+      state: string;
+      city: string;
+      area: string;
+      attributes: Record<string, string | number | boolean | null>;
+      photos: ListingPhoto[];
+      status: 'draft' | 'active';
+      isPromoted?: boolean;
+    }
+  ): Promise<Listing> {
+    const pool = await ensurePostgresReady();
+    const user = await requireActiveUser(pool, userId);
+    await enforcePgRateLimit(pool, user.id, 'create_listing');
+
+    // Only admins can activate sponsored placements directly without a configured payment step
+    const allowPromoted = Boolean(input.isPromoted && user.isAdmin);
+    const id = `lst-${crypto.randomUUID().slice(0, 8)}`;
+    const photos = input.photos.map((p, idx) => ({ ...p, order: idx }));
+    const promotedUntil = allowPromoted
+      ? new Date(Date.now() + 7 * 86_400_000).toISOString()
+      : null;
+
+    const { rows } = await pool.query(
+      `insert into public.listings (
+        id, seller_id, title, description, category, condition, price_ngn, is_negotiable,
+        state, city, area, attributes, photos, status, is_promoted, promoted_until
+      ) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) returning *`,
+      [
+        id,
+        user.id,
+        input.title.trim(),
+        input.description.trim(),
+        input.category,
+        input.condition,
+        Math.round(input.priceNgn),
+        input.isNegotiable,
+        input.state,
+        input.city,
+        input.area.trim(),
+        JSON.stringify(input.attributes ?? {}),
+        JSON.stringify(photos),
+        input.status,
+        allowPromoted,
+        promotedUntil,
+      ]
+    );
+
+    const created = mapListing(rows[0]);
+    if (created.status === 'active') {
+      await triggerSavedSearchAlerts(pool, created);
+    }
+    return created;
+  },
+
+  async updateListing(
+    userId: string | null,
+    listingId: string,
+    updates: Partial<{
+      title: string;
+      description: string;
+      category: CategorySlug;
+      condition: ListingCondition;
+      priceNgn: number;
+      isNegotiable: boolean;
+      state: string;
+      city: string;
+      area: string;
+      attributes: Record<string, string | number | boolean | null>;
+      photos: ListingPhoto[];
+      status: ListingStatus;
+      renew: boolean;
+      isPromoted: boolean;
+    }>
+  ): Promise<Listing> {
+    const pool = await ensurePostgresReady();
+    const user = await requireActiveUser(pool, userId);
+    const { rows: found } = await pool.query('select * from public.listings where id = $1', [
+      listingId,
+    ]);
+    if (!found[0]) throw new AppError('Listing not found.', 404);
+    const current = mapListing(found[0]);
+
+    if (current.sellerId !== user.id && !user.isAdmin) {
+      throw new AppError('You can only edit your own listings.', 403);
+    }
+    if (current.status === 'removed' && !user.isAdmin) {
+      throw new AppError('Removed listings cannot be republished without moderator review.', 403);
+    }
+    if (updates.status === 'removed' && !user.isAdmin) {
+      throw new AppError('Only moderators can mark a listing as removed.', 403);
+    }
+    if (updates.isPromoted !== undefined && !user.isAdmin) {
+      throw new AppError('Sponsored placements require moderator or billing approval.', 403);
+    }
+
+    const nextPrice =
+      updates.priceNgn !== undefined ? Math.round(updates.priceNgn) : current.priceNgn;
+    let nextPrevPrice = current.previousPriceNgn;
+    if (updates.priceNgn !== undefined && nextPrice < current.priceNgn && current.status === 'active') {
+      nextPrevPrice = current.priceNgn;
+    }
+
+    const nextStatus = updates.status ?? current.status;
+    const becameActive = current.status !== 'active' && nextStatus === 'active';
+    const nextRenewedAt =
+      updates.renew || becameActive ? new Date().toISOString() : current.renewedAt;
+    const nextPromoted = updates.isPromoted ?? current.isPromoted;
+    const nextPromotedUntil =
+      updates.isPromoted !== undefined
+        ? updates.isPromoted
+          ? new Date(Date.now() + 7 * 86_400_000).toISOString()
+          : null
+        : current.promotedUntil;
+
+    const { rows } = await pool.query(
+      `update public.listings set
+        title = $2,
+        description = $3,
+        category = $4,
+        condition = $5,
+        price_ngn = $6,
+        previous_price_ngn = $7,
+        is_negotiable = $8,
+        state = $9,
+        city = $10,
+        area = $11,
+        attributes = $12,
+        photos = $13,
+        status = $14,
+        is_promoted = $15,
+        promoted_until = $16,
+        renewed_at = $17,
+        updated_at = now()
+       where id = $1 returning *`,
+      [
+        current.id,
+        updates.title !== undefined ? updates.title.trim() : current.title,
+        updates.description !== undefined ? updates.description.trim() : current.description,
+        updates.category ?? current.category,
+        updates.condition ?? current.condition,
+        nextPrice,
+        nextPrevPrice,
+        updates.isNegotiable ?? current.isNegotiable,
+        updates.state ?? current.state,
+        updates.city ?? current.city,
+        updates.area !== undefined ? updates.area.trim() : current.area,
+        JSON.stringify(updates.attributes ?? current.attributes),
+        JSON.stringify(
+          updates.photos
+            ? updates.photos.map((p, idx) => ({ ...p, order: idx }))
+            : current.photos
+        ),
+        nextStatus,
+        nextPromoted,
+        nextPromotedUntil,
+        nextRenewedAt,
+      ]
+    );
+
+    const updated = mapListing(rows[0]);
+    if (updates.priceNgn !== undefined && nextPrice < current.priceNgn && current.status === 'active') {
+      await triggerPriceDropAlerts(pool, updated, current.priceNgn, nextPrice);
+    }
+    if (becameActive) {
+      await triggerSavedSearchAlerts(pool, updated);
+    }
+    return updated;
+  },
+
+  async deleteDraftListing(userId: string | null, listingId: string): Promise<void> {
+    const pool = await ensurePostgresReady();
+    const user = await requireActiveUser(pool, userId);
+    const { rows } = await pool.query('select seller_id, status from public.listings where id = $1', [
+      listingId,
+    ]);
+    if (!rows[0]) throw new AppError('Listing not found.', 404);
+    if (rows[0].seller_id !== user.id) {
+      throw new AppError('You can only delete your own listings.', 403);
+    }
+    if (rows[0].status !== 'draft') {
+      throw new AppError('Only draft listings can be deleted permanently.', 400);
+    }
+    await pool.query('delete from public.listings where id = $1', [listingId]);
+  },
+
+  async toggleSavedListing(
+    userId: string | null,
+    listingId: string
+  ): Promise<{ saved: boolean; savesCount: number }> {
+    const pool = await ensurePostgresReady();
+    const user = await requireActiveUser(pool, userId);
+    const { rows } = await pool.query('select saves_count from public.listings where id = $1', [
+      listingId,
+    ]);
+    if (!rows[0]) throw new AppError('Listing not found.', 404);
+
+    const existing = await pool.query(
+      'select 1 from public.saved_listings where user_id = $1 and listing_id = $2',
+      [user.id, listingId]
+    );
+    let saved = false;
+    let savesCount = Number(rows[0].saves_count);
+    if (existing.rowCount && existing.rowCount > 0) {
+      await pool.query(
+        'delete from public.saved_listings where user_id = $1 and listing_id = $2',
+        [user.id, listingId]
+      );
+      savesCount = Math.max(0, savesCount - 1);
+      saved = false;
+    } else {
+      await pool.query(
+        'insert into public.saved_listings (user_id, listing_id) values ($1, $2)',
+        [user.id, listingId]
+      );
+      savesCount += 1;
+      saved = true;
+    }
+    await pool.query('update public.listings set saves_count = $2 where id = $1', [
+      listingId,
+      savesCount,
+    ]);
+    return { saved, savesCount };
+  },
+
+  async getSavedListings(userId: string | null): Promise<ListingWithSeller[]> {
+    const pool = await ensurePostgresReady();
+    const user = await requireActiveUser(pool, userId);
+    const { rows } = await pool.query(
+      `select l.*, row_to_json(p.*) as seller_row
+       from public.saved_listings s
+       join public.listings l on l.id = s.listing_id
+       join public.profiles p on p.id = l.seller_id
+       where s.user_id = $1 and l.status <> 'removed'
+       order by s.created_at desc`,
+      [user.id]
+    );
+    return rows.map((r) => ({
+      ...mapListing(r),
+      seller: mapPublicSeller(r.seller_row),
+      isSaved: true,
+    }));
+  },
+
+  async getSavedSearchesAndAlerts(userId: string | null): Promise<{
+    savedSearches: SavedSearch[];
+    alerts: MarketAlert[];
+  }> {
+    const pool = await ensurePostgresReady();
+    const user = await requireActiveUser(pool, userId);
+    const [ssRes, altRes] = await Promise.all([
+      pool.query('select * from public.saved_searches where user_id = $1 order by created_at desc', [
+        user.id,
+      ]),
+      pool.query('select * from public.alerts where user_id = $1 order by created_at desc', [
+        user.id,
+      ]),
+    ]);
+    return {
+      savedSearches: ssRes.rows.map(mapSavedSearch),
+      alerts: altRes.rows.map((a) => ({
+        id: a.id,
+        userId: a.user_id,
+        type: a.type,
+        title: a.title,
+        body: a.body,
+        listingId: a.listing_id,
+        savedSearchId: a.saved_search_id,
+        isRead: Boolean(a.is_read),
+        createdAt: new Date(a.created_at).toISOString(),
+      })),
+    };
+  },
+
+  async createSavedSearch(
+    userId: string | null,
+    input: Omit<SavedSearch, 'id' | 'userId' | 'createdAt'>
+  ): Promise<SavedSearch> {
+    const pool = await ensurePostgresReady();
+    const user = await requireActiveUser(pool, userId);
+    const id = `ss-${crypto.randomUUID().slice(0, 8)}`;
+    const { rows } = await pool.query(
+      `insert into public.saved_searches (
+        id, user_id, name, query, category, state, city, min_price, max_price, condition,
+        attributes, notify_in_app
+      ) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) returning *`,
+      [
+        id,
+        user.id,
+        input.name.trim(),
+        input.query.trim(),
+        input.category,
+        input.state,
+        input.city,
+        input.minPrice,
+        input.maxPrice,
+        input.condition,
+        JSON.stringify(input.attributes ?? {}),
+        input.notifyInApp,
+      ]
+    );
+    return mapSavedSearch(rows[0]);
+  },
+
+  async deleteSavedSearch(userId: string | null, savedSearchId: string): Promise<void> {
+    const pool = await ensurePostgresReady();
+    const user = await requireActiveUser(pool, userId);
+    const { rows } = await pool.query('select user_id from public.saved_searches where id = $1', [
+      savedSearchId,
+    ]);
+    if (!rows[0]) throw new AppError('Saved search not found.', 404);
+    if (rows[0].user_id !== user.id) {
+      throw new AppError('You can only delete your own saved searches.', 403);
+    }
+    await pool.query('delete from public.saved_searches where id = $1', [savedSearchId]);
+  },
+
+  async markAlertRead(userId: string | null, alertId: string): Promise<void> {
+    const pool = await ensurePostgresReady();
+    const user = await requireActiveUser(pool, userId);
+    if (alertId === 'all') {
+      await pool.query('update public.alerts set is_read = true where user_id = $1', [user.id]);
+      return;
+    }
+    const { rows } = await pool.query('select user_id from public.alerts where id = $1', [
+      alertId,
+    ]);
+    if (!rows[0]) throw new AppError('Alert not found.', 404);
+    if (rows[0].user_id !== user.id) throw new AppError('Forbidden.', 403);
+    await pool.query('update public.alerts set is_read = true where id = $1', [alertId]);
+  },
+
+  async listUserConversations(userId: string | null): Promise<ConversationDetail[]> {
+    const pool = await ensurePostgresReady();
+    const user = await requireActiveUser(pool, userId);
+    const { rows } = await pool.query<{ id: string }>(
+      `select id from public.conversations
+       where buyer_id = $1 or seller_id = $1
+       order by last_message_at desc`,
+      [user.id]
+    );
+    const details = await Promise.all(
+      rows.map((r) => buildConversationDetailPg(pool, r.id, user.id))
+    );
+    return details.filter((d): d is ConversationDetail => d !== null);
+  },
+
+  async getConversationDetail(
+    userId: string | null,
+    conversationId: string
+  ): Promise<ConversationDetail> {
+    const pool = await ensurePostgresReady();
+    const user = await requireActiveUser(pool, userId);
+    const detail = await buildConversationDetailPg(pool, conversationId, user.id);
+    if (!detail) throw new AppError('Conversation not found.', 404);
+    return detail;
+  },
+
+  async startOrGetConversation(
+    userId: string | null,
+    input: {
+      listingId: string;
+      initialMessage?: string;
+      offerAmountNgn?: number;
+      offerNote?: string;
+    }
+  ): Promise<ConversationDetail> {
+    const pool = await ensurePostgresReady();
+    const buyer = await requireActiveUser(pool, userId);
+    const lRes = await pool.query('select * from public.listings where id = $1', [input.listingId]);
+    const listingRow = lRes.rows[0];
+    if (!listingRow || listingRow.status === 'draft' || listingRow.status === 'removed') {
+      throw new AppError('Listing is not available.', 404);
+    }
+    if (listingRow.seller_id === buyer.id) {
+      throw new AppError('You cannot start a buyer enquiry on your own listing.', 400);
+    }
+    const sRes = await pool.query('select is_suspended from public.profiles where id = $1', [
+      listingRow.seller_id,
+    ]);
+    if (!sRes.rows[0] || sRes.rows[0].is_suspended) {
+      throw new AppError('Seller is unavailable.', 400);
+    }
+
+    const blk = await pool.query(
+      `select 1 from public.blocks
+       where (blocker_id = $1 and blocked_id = $2) or (blocker_id = $2 and blocked_id = $1)`,
+      [buyer.id, listingRow.seller_id]
+    );
+    if (blk.rowCount && blk.rowCount > 0) {
+      throw new AppError('Messaging is unavailable because one account has blocked the other.', 403);
+    }
+
+    const existingConv = await pool.query(
+      'select id from public.conversations where listing_id = $1 and buyer_id = $2',
+      [listingRow.id, buyer.id]
+    );
+
+    let convId = existingConv.rows[0]?.id as string | undefined;
+    if (!convId) {
+      convId = `conv-${crypto.randomUUID().slice(0, 8)}`;
+      await pool.query(
+        `insert into public.conversations (id, listing_id, buyer_id, seller_id)
+         values ($1,$2,$3,$4)`,
+        [convId, listingRow.id, buyer.id, listingRow.seller_id]
+      );
+      await pool.query(
+        'update public.listings set enquiries_count = enquiries_count + 1 where id = $1',
+        [listingRow.id]
+      );
+    }
+
+    if (input.initialMessage?.trim()) {
+      await enforcePgRateLimit(pool, buyer.id, 'send_message');
+      await pool.query(
+        `insert into public.messages (id, conversation_id, sender_id, kind, body)
+         values ($1,$2,$3,'text',$4)`,
+        [`msg-${crypto.randomUUID().slice(0, 8)}`, convId, buyer.id, input.initialMessage.trim()]
+      );
+      await pool.query('update public.conversations set last_message_at = now() where id = $1', [
+        convId,
+      ]);
+    }
+
+    if (input.offerAmountNgn && input.offerAmountNgn > 0) {
+      await enforcePgRateLimit(pool, buyer.id, 'create_offer');
+      await this.appendOfferPg(
+        pool,
+        convId,
+        listingRow.id,
+        buyer.id,
+        listingRow.seller_id,
+        buyer.id,
+        input.offerAmountNgn,
+        input.offerNote
+      );
+    }
+
+    return (await buildConversationDetailPg(pool, convId, buyer.id))!;
+  },
+
+  async appendOfferPg(
+    pool: Pool,
+    conversationId: string,
+    listingId: string,
+    buyerId: string,
+    sellerId: string,
+    actorId: string,
+    amountNgn: number,
+    note?: string,
+    parentOfferId?: string | null
+  ): Promise<void> {
+    const proposedBy: 'buyer' | 'seller' = actorId === buyerId ? 'buyer' : 'seller';
+
+    const pendingRes = await pool.query<{ id: string }>(
+      `select id from public.offers where conversation_id = $1 and status = 'pending'`,
+      [conversationId]
+    );
+    for (const row of pendingRes.rows) {
+      const nextStatus = parentOfferId === row.id ? 'countered' : 'declined';
+      await pool.query(
+        'update public.offers set status = $2, updated_at = now() where id = $1',
+        [row.id, nextStatus]
+      );
+    }
+
+    const offerId = `off-${crypto.randomUUID().slice(0, 8)}`;
+    const rounded = Math.round(amountNgn);
+    const trimmedNote = note?.trim() || null;
+
+    await pool.query(
+      `insert into public.offers (
+        id, conversation_id, listing_id, buyer_id, seller_id, amount_ngn, proposed_by, note, status, parent_offer_id
+      ) values ($1,$2,$3,$4,$5,$6,$7,$8,'pending',$9)`,
+      [
+        offerId,
+        conversationId,
+        listingId,
+        buyerId,
+        sellerId,
+        rounded,
+        proposedBy,
+        trimmedNote,
+        parentOfferId ?? null,
+      ]
+    );
+
+    const body =
+      proposedBy === 'buyer'
+        ? `Sent an offer of ${formatNaira(rounded)}${trimmedNote ? ` — "${trimmedNote}"` : ''}`
+        : `Sent a counter-offer of ${formatNaira(rounded)}${trimmedNote ? ` — "${trimmedNote}"` : ''}`;
+
+    await pool.query(
+      `insert into public.messages (id, conversation_id, sender_id, kind, body, offer_id)
+       values ($1,$2,$3,'offer',$4,$5)`,
+      [`msg-${crypto.randomUUID().slice(0, 8)}`, conversationId, actorId, body, offerId]
+    );
+    await pool.query('update public.conversations set last_message_at = now() where id = $1', [
+      conversationId,
+    ]);
+  },
+
+  async sendMessage(
+    userId: string | null,
+    conversationId: string,
+    body: string,
+    kind: 'text' | 'collection_details' = 'text'
+  ): Promise<ConversationDetail> {
+    const pool = await ensurePostgresReady();
+    const sender = await requireActiveUser(pool, userId);
+    const { rows } = await pool.query('select * from public.conversations where id = $1', [
+      conversationId,
+    ]);
+    const conv = rows[0];
+    if (!conv) throw new AppError('Conversation not found.', 404);
+    if (conv.buyer_id !== sender.id && conv.seller_id !== sender.id) {
+      throw new AppError('You are not a participant in this conversation.', 403);
+    }
+
+    const otherId = conv.buyer_id === sender.id ? conv.seller_id : conv.buyer_id;
+    const blk = await pool.query(
+      `select 1 from public.blocks
+       where (blocker_id = $1 and blocked_id = $2) or (blocker_id = $2 and blocked_id = $1)`,
+      [sender.id, otherId]
+    );
+    if (blk.rowCount && blk.rowCount > 0) {
+      throw new AppError('You cannot send messages in a blocked conversation.', 403);
+    }
+
+    await enforcePgRateLimit(pool, sender.id, 'send_message');
+    const trimmed = body.trim();
+    if (!trimmed) throw new AppError('Message cannot be empty.', 400);
+
+    if (kind === 'collection_details') {
+      if (conv.seller_id !== sender.id) {
+        throw new AppError('Only the seller can share private collection details.', 403);
+      }
+      await pool.query('update public.conversations set collection_note = $2 where id = $1', [
+        conv.id,
+        trimmed,
+      ]);
+    }
+
+    await pool.query(
+      `insert into public.messages (id, conversation_id, sender_id, kind, body)
+       values ($1,$2,$3,$4,$5)`,
+      [`msg-${crypto.randomUUID().slice(0, 8)}`, conv.id, sender.id, kind, trimmed]
+    );
+    await pool.query('update public.conversations set last_message_at = now() where id = $1', [
+      conv.id,
+    ]);
+    return (await buildConversationDetailPg(pool, conv.id, sender.id))!;
+  },
+
+  async toggleShareSellerPhone(
+    userId: string | null,
+    conversationId: string,
+    share: boolean
+  ): Promise<ConversationDetail> {
+    const pool = await ensurePostgresReady();
+    const user = await requireActiveUser(pool, userId);
+    const { rows } = await pool.query('select * from public.conversations where id = $1', [
+      conversationId,
+    ]);
+    const conv = rows[0];
+    if (!conv) throw new AppError('Conversation not found.', 404);
+    if (conv.seller_id !== user.id) {
+      throw new AppError('Only the seller can choose to share their phone number.', 403);
+    }
+
+    await pool.query(
+      'update public.conversations set share_seller_phone = $2, last_message_at = now() where id = $1',
+      [conv.id, share]
+    );
+    await pool.query(
+      `insert into public.messages (id, conversation_id, sender_id, kind, body)
+       values ($1,$2,$3,'system',$4)`,
+      [
+        `msg-${crypto.randomUUID().slice(0, 8)}`,
+        conv.id,
+        user.id,
+        share
+          ? 'Seller shared their +234 contact number for collection coordination.'
+          : 'Seller hid their +234 contact number.',
+      ]
+    );
+    return (await buildConversationDetailPg(pool, conv.id, user.id))!;
+  },
+
+  async createOffer(
+    userId: string | null,
+    conversationId: string,
+    amountNgn: number,
+    note?: string
+  ): Promise<ConversationDetail> {
+    const pool = await ensurePostgresReady();
+    const actor = await requireActiveUser(pool, userId);
+    const { rows } = await pool.query('select * from public.conversations where id = $1', [
+      conversationId,
+    ]);
+    const conv = rows[0];
+    if (!conv) throw new AppError('Conversation not found.', 404);
+    if (conv.buyer_id !== actor.id && conv.seller_id !== actor.id) {
+      throw new AppError('You are not a participant in this conversation.', 403);
+    }
+    if (!Number.isFinite(amountNgn) || amountNgn <= 0) {
+      throw new AppError('Offer amount must be greater than ₦0.', 400);
+    }
+
+    const otherId = conv.buyer_id === actor.id ? conv.seller_id : conv.buyer_id;
+    const blk = await pool.query(
+      `select 1 from public.blocks
+       where (blocker_id = $1 and blocked_id = $2) or (blocker_id = $2 and blocked_id = $1)`,
+      [actor.id, otherId]
+    );
+    if (blk.rowCount && blk.rowCount > 0) {
+      throw new AppError('Cannot send offers in a blocked conversation.', 403);
+    }
+
+    await enforcePgRateLimit(pool, actor.id, 'create_offer');
+    await this.appendOfferPg(
+      pool,
+      conv.id,
+      conv.listing_id,
+      conv.buyer_id,
+      conv.seller_id,
+      actor.id,
+      amountNgn,
+      note
+    );
+    return (await buildConversationDetailPg(pool, conv.id, actor.id))!;
+  },
+
+  async respondToOffer(
+    userId: string | null,
+    offerId: string,
+    action: 'accept' | 'decline' | 'counter' | 'withdraw',
+    counterAmountNgn?: number,
+    note?: string
+  ): Promise<ConversationDetail> {
+    const pool = await ensurePostgresReady();
+    const actor = await requireActiveUser(pool, userId);
+    const { rows } = await pool.query('select * from public.offers where id = $1', [offerId]);
+    const offer = rows[0];
+    if (!offer) throw new AppError('Offer not found.', 404);
+    if (offer.buyer_id !== actor.id && offer.seller_id !== actor.id) {
+      throw new AppError('You do not have permission to act on this offer.', 403);
+    }
+    if (offer.status !== 'pending') {
+      throw new AppError('Only pending offers can be updated.', 400);
+    }
+
+    const actorSide: 'buyer' | 'seller' = actor.id === offer.buyer_id ? 'buyer' : 'seller';
+    const amountNum = Number(offer.amount_ngn);
+
+    if (action === 'withdraw') {
+      if (offer.proposed_by !== actorSide) {
+        throw new AppError('You can only withdraw your own offer.', 403);
+      }
+      await pool.query(
+        `update public.offers set status = 'withdrawn', updated_at = now() where id = $1`,
+        [offer.id]
+      );
+      await pool.query(
+        `insert into public.messages (id, conversation_id, sender_id, kind, body, offer_id)
+         values ($1,$2,$3,'system',$4,$5)`,
+        [
+          `msg-${crypto.randomUUID().slice(0, 8)}`,
+          offer.conversation_id,
+          actor.id,
+          `Withdrew offer of ${formatNaira(amountNum)}.`,
+          offer.id,
+        ]
+      );
+      await pool.query('update public.conversations set last_message_at = now() where id = $1', [
+        offer.conversation_id,
+      ]);
+    } else {
+      if (offer.proposed_by === actorSide) {
+        throw new AppError('Wait for the other party to respond to your offer.', 400);
+      }
+      if (action === 'accept') {
+        await pool.query(
+          `update public.offers set status = 'accepted', updated_at = now() where id = $1`,
+          [offer.id]
+        );
+        await pool.query(
+          `insert into public.messages (id, conversation_id, sender_id, kind, body, offer_id)
+           values ($1,$2,$3,'offer',$4,$5)`,
+          [
+            `msg-${crypto.randomUUID().slice(0, 8)}`,
+            offer.conversation_id,
+            actor.id,
+            `Accepted offer of ${formatNaira(amountNum)}. Agreement recorded — no payment is collected on Marketly.`,
+            offer.id,
+          ]
+        );
+        await pool.query('update public.conversations set last_message_at = now() where id = $1', [
+          offer.conversation_id,
+        ]);
+      } else if (action === 'decline') {
+        await pool.query(
+          `update public.offers set status = 'declined', updated_at = now() where id = $1`,
+          [offer.id]
+        );
+        await pool.query(
+          `insert into public.messages (id, conversation_id, sender_id, kind, body, offer_id)
+           values ($1,$2,$3,'offer',$4,$5)`,
+          [
+            `msg-${crypto.randomUUID().slice(0, 8)}`,
+            offer.conversation_id,
+            actor.id,
+            `Declined offer of ${formatNaira(amountNum)}.`,
+            offer.id,
+          ]
+        );
+        await pool.query('update public.conversations set last_message_at = now() where id = $1', [
+          offer.conversation_id,
+        ]);
+      } else if (action === 'counter') {
+        if (!counterAmountNgn || counterAmountNgn <= 0) {
+          throw new AppError('Provide a valid counter-offer amount in ₦.', 400);
+        }
+        await enforcePgRateLimit(pool, actor.id, 'create_offer');
+        await this.appendOfferPg(
+          pool,
+          offer.conversation_id,
+          offer.listing_id,
+          offer.buyer_id,
+          offer.seller_id,
+          actor.id,
+          counterAmountNgn,
+          note,
+          offer.id
+        );
+      }
+    }
+
+    return (await buildConversationDetailPg(pool, offer.conversation_id, actor.id))!;
+  },
+
+  async toggleBlockUser(
+    userId: string | null,
+    targetUserId: string,
+    block: boolean
+  ): Promise<void> {
+    const pool = await ensurePostgresReady();
+    const user = await requireActiveUser(pool, userId);
+    if (user.id === targetUserId) throw new AppError('You cannot block yourself.', 400);
+
+    if (block) {
+      await pool.query(
+        'insert into public.blocks (blocker_id, blocked_id) values ($1, $2) on conflict do nothing',
+        [user.id, targetUserId]
+      );
+    } else {
+      await pool.query('delete from public.blocks where blocker_id = $1 and blocked_id = $2', [
+        user.id,
+        targetUserId,
+      ]);
+    }
+  },
+
+  async submitReport(
+    userId: string | null,
+    input: {
+      targetType: 'listing' | 'account' | 'conversation';
+      targetListingId?: string | null;
+      targetUserId?: string | null;
+      conversationId?: string | null;
+      reason: string;
+      details?: string;
+    }
+  ): Promise<ModerationReport> {
+    const pool = await ensurePostgresReady();
+    const user = await requireActiveUser(pool, userId);
+    await enforcePgRateLimit(pool, user.id, 'create_report');
+
+    const id = `rep-${crypto.randomUUID().slice(0, 8)}`;
+    const { rows } = await pool.query(
+      `insert into public.reports (
+        id, reporter_id, target_type, target_listing_id, target_user_id, conversation_id, reason, details
+      ) values ($1,$2,$3,$4,$5,$6,$7,$8) returning *`,
+      [
+        id,
+        user.id,
+        input.targetType,
+        input.targetListingId ?? null,
+        input.targetUserId ?? null,
+        input.conversationId ?? null,
+        input.reason.trim(),
+        input.details?.trim() || null,
+      ]
+    );
+    const r = rows[0];
+    return {
+      id: r.id,
+      reporterId: r.reporter_id,
+      targetType: r.target_type,
+      targetListingId: r.target_listing_id,
+      targetUserId: r.target_user_id,
+      conversationId: r.conversation_id,
+      reason: r.reason,
+      details: r.details,
+      status: r.status,
+      reviewedBy: r.reviewed_by,
+      resolutionNote: r.resolution_note,
+      createdAt: new Date(r.created_at).toISOString(),
+      updatedAt: new Date(r.updated_at).toISOString(),
+    };
+  },
+
+  async getAdminModerationState(userId: string | null) {
+    const pool = await ensurePostgresReady();
+    await requireAdminUser(pool, userId);
+
+    const [repRes, audRes, statsRes] = await Promise.all([
+      pool.query(
+        `select r.*,
+                rep.full_name as reporter_name,
+                l.title as target_listing_title,
+                tu.full_name as target_user_name,
+                coalesce(tu.is_suspended, false) as target_user_suspended
+         from public.reports r
+         left join public.profiles rep on rep.id = r.reporter_id
+         left join public.listings l on l.id = r.target_listing_id
+         left join public.profiles tu on tu.id = r.target_user_id
+         order by r.created_at desc`
+      ),
+      pool.query(
+        `select a.*, act.full_name as actor_name
+         from public.moderation_audit_logs a
+         left join public.profiles act on act.id = a.actor_id
+         order by a.created_at desc`
+      ),
+      pool.query(`
+        select
+          (select count(*)::int from public.reports where status = 'open') as open_reports,
+          (select count(*)::int from public.listings) as total_listings,
+          (select count(*)::int from public.listings where status = 'removed') as removed_listings,
+          (select count(*)::int from public.profiles where is_suspended = true) as suspended_accounts
+      `),
+    ]);
+
+    return {
+      reports: repRes.rows.map((r) => ({
+        id: r.id,
+        reporterId: r.reporter_id,
+        targetType: r.target_type,
+        targetListingId: r.target_listing_id,
+        targetUserId: r.target_user_id,
+        conversationId: r.conversation_id,
+        reason: r.reason,
+        details: r.details,
+        status: r.status,
+        reviewedBy: r.reviewed_by,
+        resolutionNote: r.resolution_note,
+        createdAt: new Date(r.created_at).toISOString(),
+        updatedAt: new Date(r.updated_at).toISOString(),
+        reporterName: r.reporter_name ?? 'Unknown',
+        targetListingTitle: r.target_listing_title ?? null,
+        targetUserName: r.target_user_name ?? null,
+        targetUserSuspended: Boolean(r.target_user_suspended),
+      })),
+      auditLogs: audRes.rows.map((log) => ({
+        id: log.id,
+        actorId: log.actor_id,
+        action: log.action,
+        targetListingId: log.target_listing_id,
+        targetUserId: log.target_user_id,
+        reportId: log.report_id,
+        reason: log.reason,
+        metadata: log.metadata ?? {},
+        createdAt: new Date(log.created_at).toISOString(),
+        actorName: log.actor_name ?? 'Moderator',
+      })) as Array<ModerationAuditLog & { actorName: string }>,
+      stats: {
+        openReports: Number(statsRes.rows[0]?.open_reports ?? 0),
+        totalListings: Number(statsRes.rows[0]?.total_listings ?? 0),
+        removedListings: Number(statsRes.rows[0]?.removed_listings ?? 0),
+        suspendedAccounts: Number(statsRes.rows[0]?.suspended_accounts ?? 0),
+      },
+    };
+  },
+
+  async performAdminAction(
+    userId: string | null,
+    input: {
+      action:
+        | 'remove_listing'
+        | 'restore_listing'
+        | 'suspend_account'
+        | 'unsuspend_account'
+        | 'resolve_report'
+        | 'dismiss_report'
+        | 'promote_listing'
+        | 'unpromote_listing';
+      reportId?: string | null;
+      targetListingId?: string | null;
+      targetUserId?: string | null;
+      reason: string;
+    }
+  ): Promise<void> {
+    const pool = await ensurePostgresReady();
+    const admin = await requireAdminUser(pool, userId);
+
+    if ((input.action === 'remove_listing' || input.action === 'restore_listing') && input.targetListingId) {
+      const nextStatus = input.action === 'remove_listing' ? 'removed' : 'active';
+      const res = await pool.query(
+        'update public.listings set status = $2, updated_at = now() where id = $1',
+        [input.targetListingId, nextStatus]
+      );
+      if (res.rowCount === 0) throw new AppError('Target listing not found.', 404);
+    }
+
+    if ((input.action === 'promote_listing' || input.action === 'unpromote_listing') && input.targetListingId) {
+      const promoted = input.action === 'promote_listing';
+      const until = promoted ? new Date(Date.now() + 7 * 86_400_000).toISOString() : null;
+      const res = await pool.query(
+        'update public.listings set is_promoted = $2, promoted_until = $3, updated_at = now() where id = $1',
+        [input.targetListingId, promoted, until]
+      );
+      if (res.rowCount === 0) throw new AppError('Target listing not found.', 404);
+    }
+
+    if ((input.action === 'suspend_account' || input.action === 'unsuspend_account') && input.targetUserId) {
+      const uRes = await pool.query('select is_admin from public.profiles where id = $1', [
+        input.targetUserId,
+      ]);
+      if (!uRes.rows[0]) throw new AppError('Target user not found.', 404);
+      if (uRes.rows[0].is_admin) throw new AppError('Cannot suspend another administrator.', 400);
+      const suspend = input.action === 'suspend_account';
+      await pool.query(
+        'update public.profiles set is_suspended = $2, suspension_reason = $3, updated_at = now() where id = $1',
+        [input.targetUserId, suspend, suspend ? input.reason : null]
+      );
+    }
+
+    if (input.reportId) {
+      await pool.query(
+        `update public.reports set status = $2, reviewed_by = $3, resolution_note = $4, updated_at = now()
+         where id = $1`,
+        [
+          input.reportId,
+          input.action === 'dismiss_report' ? 'dismissed' : 'resolved',
+          admin.id,
+          input.reason,
+        ]
+      );
+    }
+
+    await pool.query(
+      `insert into public.moderation_audit_logs (
+        id, actor_id, action, target_listing_id, target_user_id, report_id, reason
+      ) values ($1,$2,$3,$4,$5,$6,$7)`,
+      [
+        `aud-${crypto.randomUUID().slice(0, 8)}`,
+        admin.id,
+        input.action,
+        input.targetListingId ?? null,
+        input.targetUserId ?? null,
+        input.reportId ?? null,
+        input.reason.trim(),
+      ]
+    );
+  },
+
+  async listBuyerRequests(): Promise<
+    Array<
+      BuyerRequest & {
+        buyer: PublicSellerProfile;
+        responses: Array<
+          BuyerRequestResponse & {
+            seller: PublicSellerProfile;
+            listing: Listing | null;
+          }
+        >;
+      }
+    >
+  > {
+    const pool = await ensurePostgresReady();
+    const [reqRes, respRes] = await Promise.all([
+      pool.query(
+        `select r.*, row_to_json(p.*) as buyer_row
+         from public.buyer_requests r
+         join public.profiles p on p.id = r.buyer_id
+         order by r.created_at desc`
+      ),
+      pool.query(
+        `select rr.*, row_to_json(p.*) as seller_row, row_to_json(l.*) as listing_row
+         from public.buyer_request_responses rr
+         join public.profiles p on p.id = rr.seller_id
+         left join public.listings l on l.id = rr.listing_id
+         order by rr.created_at asc`
+      ),
+    ]);
+
+    const respByReq = new Map<
+      string,
+      Array<BuyerRequestResponse & { seller: PublicSellerProfile; listing: Listing | null }>
+    >();
+    for (const rr of respRes.rows) {
+      const list = respByReq.get(rr.request_id) ?? [];
+      list.push({
+        id: rr.id,
+        requestId: rr.request_id,
+        sellerId: rr.seller_id,
+        listingId: rr.listing_id,
+        message: rr.message,
+        createdAt: new Date(rr.created_at).toISOString(),
+        seller: mapPublicSeller(rr.seller_row),
+        listing: rr.listing_row ? mapListing(rr.listing_row) : null,
+      });
+      respByReq.set(rr.request_id, list);
+    }
+
+    return reqRes.rows.map((r) => ({
+      id: r.id,
+      buyerId: r.buyer_id,
+      title: r.title,
+      category: r.category,
+      maxBudgetNgn: Number(r.max_budget_ngn),
+      state: r.state,
+      city: r.city,
+      description: r.description,
+      status: r.status,
+      createdAt: new Date(r.created_at).toISOString(),
+      buyer: mapPublicSeller(r.buyer_row),
+      responses: respByReq.get(r.id) ?? [],
+    }));
+  },
+
+  async createBuyerRequest(
+    userId: string | null,
+    input: {
+      title: string;
+      category: CategorySlug;
+      maxBudgetNgn: number;
+      state: string;
+      city: string;
+      description: string;
+    }
+  ): Promise<BuyerRequest> {
+    const pool = await ensurePostgresReady();
+    const buyer = await requireActiveUser(pool, userId);
+    const id = `req-${crypto.randomUUID().slice(0, 8)}`;
+    const { rows } = await pool.query(
+      `insert into public.buyer_requests (
+        id, buyer_id, title, category, max_budget_ngn, state, city, description
+      ) values ($1,$2,$3,$4,$5,$6,$7,$8) returning *`,
+      [
+        id,
+        buyer.id,
+        input.title.trim(),
+        input.category,
+        Math.round(input.maxBudgetNgn),
+        input.state,
+        input.city,
+        input.description.trim(),
+      ]
+    );
+    const r = rows[0];
+    return {
+      id: r.id,
+      buyerId: r.buyer_id,
+      title: r.title,
+      category: r.category,
+      maxBudgetNgn: Number(r.max_budget_ngn),
+      state: r.state,
+      city: r.city,
+      description: r.description,
+      status: r.status,
+      createdAt: new Date(r.created_at).toISOString(),
+    };
+  },
+
+  async updateBuyerRequestStatus(
+    userId: string | null,
+    requestId: string,
+    status: 'open' | 'fulfilled' | 'closed'
+  ): Promise<BuyerRequest> {
+    const pool = await ensurePostgresReady();
+    const user = await requireActiveUser(pool, userId);
+    const { rows } = await pool.query('select * from public.buyer_requests where id = $1', [
+      requestId,
+    ]);
+    if (!rows[0]) throw new AppError('Buyer request not found.', 404);
+    if (rows[0].buyer_id !== user.id) {
+      throw new AppError('You can only update your own buyer requests.', 403);
+    }
+    const updated = await pool.query(
+      'update public.buyer_requests set status = $2 where id = $1 returning *',
+      [requestId, status]
+    );
+    const r = updated.rows[0];
+    return {
+      id: r.id,
+      buyerId: r.buyer_id,
+      title: r.title,
+      category: r.category,
+      maxBudgetNgn: Number(r.max_budget_ngn),
+      state: r.state,
+      city: r.city,
+      description: r.description,
+      status: r.status,
+      createdAt: new Date(r.created_at).toISOString(),
+    };
+  },
+
+  async respondToBuyerRequest(
+    userId: string | null,
+    requestId: string,
+    listingId: string,
+    message: string
+  ): Promise<BuyerRequestResponse> {
+    const pool = await ensurePostgresReady();
+    const seller = await requireActiveUser(pool, userId);
+    const reqRes = await pool.query('select * from public.buyer_requests where id = $1', [
+      requestId,
+    ]);
+    const reqRow = reqRes.rows[0];
+    if (!reqRow) throw new AppError('Buyer request not found.', 404);
+    if (reqRow.status !== 'open') {
+      throw new AppError('This buyer request is no longer accepting responses.', 400);
+    }
+    if (reqRow.buyer_id === seller.id) {
+      throw new AppError('You cannot respond to your own buyer request.', 400);
+    }
+    const lRes = await pool.query(
+      'select id, title, price_ngn, seller_id, status from public.listings where id = $1',
+      [listingId]
+    );
+    const listing = lRes.rows[0];
+    if (!listing || listing.seller_id !== seller.id || listing.status !== 'active') {
+      throw new AppError('Attach one of your active listings to respond.', 400);
+    }
+
+    const id = `rres-${crypto.randomUUID().slice(0, 8)}`;
+    const { rows } = await pool.query(
+      `insert into public.buyer_request_responses (id, request_id, seller_id, listing_id, message)
+       values ($1,$2,$3,$4,$5) returning *`,
+      [id, reqRow.id, seller.id, listing.id, message.trim()]
+    );
+
+    await pool.query(
+      `insert into public.alerts (id, user_id, type, title, body, listing_id)
+       values ($1,$2,'buyer_request_match',$3,$4,$5)`,
+      [
+        `alt-${crypto.randomUUID().slice(0, 8)}`,
+        reqRow.buyer_id,
+        `Seller matched your request: ${reqRow.title}`,
+        `${seller.businessName || seller.fullName} attached "${listing.title}" (${formatNaira(
+          Number(listing.price_ngn)
+        )}).`,
+        listing.id,
+      ]
+    );
+
+    const rr = rows[0];
+    return {
+      id: rr.id,
+      requestId: rr.request_id,
+      sellerId: rr.seller_id,
+      listingId: rr.listing_id,
+      message: rr.message,
+      createdAt: new Date(rr.created_at).toISOString(),
+    };
+  },
+
+  async getStorefrontBySlugOrId(slugOrId: string, viewerId?: string | null) {
+    const pool = await ensurePostgresReady();
+    const { rows } = await pool.query(
+      `select * from public.profiles
+       where (business_slug = $1 or id = $1) and is_suspended = false
+       limit 1`,
+      [slugOrId]
+    );
+    if (!rows[0]) return null;
+    const seller = mapPublicSeller(rows[0]);
+    const listings = await this.searchListings({
+      sellerId: seller.id,
+      includeStatuses: ['active', 'reserved', 'sold'],
+      viewerId,
+    });
+    return {
+      seller,
+      listings,
+      stats: {
+        activeCount: listings.filter((l) => l.status === 'active').length,
+        soldCount: listings.filter((l) => l.status === 'sold').length,
+        totalEnquiries: listings.reduce((sum, l) => sum + l.enquiriesCount, 0),
+        totalViews: listings.reduce((sum, l) => sum + l.viewsCount, 0),
+      },
+    };
+  },
+};

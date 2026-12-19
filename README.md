@@ -1,0 +1,75 @@
+# Marketly Nigeria
+
+A mobile-first Nigerian classifieds marketplace inspired by the buying and selling workflow of Jiji — built with **Next.js (App Router, TypeScript)**, **Tailwind CSS**, and **PostgreSQL / Supabase**.
+
+## Core Capabilities
+
+- **Nigeria-First Localization**: Prices in Nigerian Naira (`₦`), all 36 states + FCT Abuja with major cities/LGAs, and `+234` phone number normalization and OTP verification.
+- **Guest Browsing & Discovery (`/`)**: Search by keyword, Nigerian state/city, category, price range, condition, date posted, and category-specific attributes (e.g., vehicle mileage, year, transmission; phone brand and storage; property type and bedrooms).
+- **Shareable Listings (`/listings/[id]`)**: Open Graph metadata + WhatsApp sharing preview (photo, title, price, location), related listings, save, message, structured offer, and report actions.
+- **Mobile-First Selling (`/sell`)**: 4-step listing creation with category-adaptive fields, client-side WebP photo optimization & reordering, grounded AI-assisted title/description helper (requires explicit seller confirmation), draft saving, live preview, and publishing.
+- **Seller Dashboard (`/account`)**: Edit, renew, mark as `reserved` or `sold`, delete drafts, and view views/saves/enquiries counts.
+- **Private Chat & Structured Offers (`/inbox`, `/inbox/[id]`)**: Listing-linked private conversations with structured offers (send, counter, accept, decline, withdraw), full offer history, explicit non-payment agreement notices, private collection details sharing, `+234` phone privacy by default, and block/report controls.
+- **Trust & Moderation (`/admin`)**: Earned verification badges (`+234 Phone`, `Email`, `ID / Business`), server-side ownership & conversation access control, server-side rate limiting, sponsored placement gating, and a moderator dashboard with an audit trail.
+- **Extended Features**:
+  - **Buyer Requests (`/requests`)**: "I'm looking for…" posts with `₦` budgets, search/state/category filters, fulfilled/closed lifecycle controls, and seller listing attachments with direct chat follow-up.
+  - **Saved Search & Price-Drop Alerts (`/saved`)**: Automatic in-app notifications when matching listings publish (including category attributes) or saved items drop in price.
+  - **Business Storefronts (`/store/[slug]`)**: Branded merchant profiles with opening hours, inventory category/status filters, and enquiry stats.
+  - **Promoted Listings**: Clearly labelled `Sponsored` placements controlled by moderators/billing (no checkout/escrow in release 1).
+
+## Local Setup
+
+1. Install dependencies:
+   ```bash
+   npm install
+   ```
+
+2. Copy environment variables:
+   ```bash
+   cp .env.example .env.local
+   ```
+
+3. Run the development server:
+   ```bash
+   npm run dev
+   ```
+   Open [http://localhost:3000](http://localhost:3000).
+
+### Backends Supported
+
+1. **PostgreSQL (`DATABASE_URL` set — Recommended for Coolify)**:
+   - Uses `pg` ([src/lib/server/postgres-store.ts](src/lib/server/postgres-store.ts)) and [migrations/postgres/001_initial.sql](migrations/postgres/001_initial.sql).
+   - With `AUTO_MIGRATE=true` (default), tables initialize automatically on first boot; you can also run `npm run db:migrate` and `npm run db:seed` manually.
+2. **Supabase (`NEXT_PUBLIC_SUPABASE_URL` + `NEXT_PUBLIC_SUPABASE_ANON_KEY` + `DATABASE_URL`)**:
+   - Run `supabase/migrations/0001_initial_schema.sql`, `supabase/migrations/0002_rls_policies.sql`, and `supabase/seed.sql`.
+   - Enables Supabase Auth (`src/middleware.ts`), Supabase Storage (`listing-photos` bucket), and Supabase Realtime in chat (`ConversationRoom.tsx`).
+3. **Local Sandbox (`DATABASE_URL` unset)**:
+   - Runs zero-config using `.local-data/marketly-db.json` and signed HTTP-only cookies.
+
+## Deploying to Coolify with PostgreSQL
+
+### Option A: Dockerfile + Coolify PostgreSQL Service (Recommended)
+1. In Coolify, create a **PostgreSQL** database resource and copy its internal connection string (`postgresql://user:pass@postgres-host:5432/marketly`).
+2. Create an Application from this Git repository using the **Dockerfile** build pack (`Dockerfile` uses Next.js `output: "standalone"` and healthcheck `/api/health`).
+3. Add a **Persistent Volume** mounted at `/data/uploads` so uploaded listing photos survive redeployments.
+4. Configure Environment Variables in Coolify:
+   - `DATABASE_URL` = your Coolify PostgreSQL URL (`DATABASE_SSL=false` on Coolify internal Docker network; `true` for external managed Postgres)
+   - `MARKETLY_SESSION_SECRET` = a strong 32+ character random string
+   - `NEXT_PUBLIC_APP_URL` = your public domain (e.g. `https://marketly.ng`)
+   - `UPLOAD_DIR=/data/uploads`
+   - `AUTO_MIGRATE=true`
+   - `SEED_DEMO_DATA=true` (set to `false` once in live production, and keep `MARKETLY_ENABLE_DEMO_ACCOUNTS=false`)
+   - Optional: `TERMII_API_KEY`, `RESEND_API_KEY`, `OPENAI_API_KEY`
+5. Deploy — Coolify will build the image, auto-migrate PostgreSQL on startup, and monitor `GET /api/health` (which verifies `SELECT 1` against Postgres).
+
+### Option B: Docker Compose Stack
+Use the included `docker-compose.yml` (`postgres:16-alpine` + `web` + `marketly_pg_data` + `marketly_uploads` volumes).
+
+## Verification Commands
+
+```bash
+npm run typecheck
+npm run lint
+npm test
+npm run build
+```

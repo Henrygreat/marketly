@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600" fill="none">
+  <rect width="800" height="600" fill="#FFF3EC"/>
+  <path d="M165 345c45-10 85-70 110-120l85 52c45 25 110 15 190 45 45 16 70 42 70 76v28H165v-81z" fill="#181D1A"/>
+  <path d="M165 398h455v28H165v-28z" fill="#FFFFFF"/>
+  <path d="M295 278l115 62" stroke="#E8722C" stroke-width="18" stroke-linecap="round"/>
+  <text x="400" y="495" text-anchor="middle" font-family="system-ui, sans-serif" font-size="22" font-weight="700" fill="#472814">Nike Air Max 90 • EU 43</text>
+</svg>

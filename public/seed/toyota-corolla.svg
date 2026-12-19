@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600" fill="none">
+  <rect width="800" height="600" fill="#EAF1F4"/>
+  <rect y="410" width="800" height="190" fill="#D2DDE3"/>
+  <path d="M135 360c14-42 62-96 140-108h210c78 0 132 52 160 100l42 14c16 6 26 20 26 38v28c0 14-12 24-26 24H125c-18 0-30-12-30-28v-38c0-16 14-24 40-30z" fill="#2A4C5E"/>
+  <path d="M235 270h215c45 0 84 32 104 68H188c16-32 30-56 47-68z" fill="#A9CBD9"/>
+  <circle cx="222" cy="436" r="52" fill="#1C262B"/>
+  <circle cx="222" cy="436" r="28" fill="#C4D1D8"/>
+  <circle cx="578" cy="436" r="52" fill="#1C262B"/>
+  <circle cx="578" cy="436" r="28" fill="#C4D1D8"/>
+  <text x="400" y="135" text-anchor="middle" font-family="system-ui, sans-serif" font-size="30" font-weight="800" fill="#1B323E">2016 Toyota Corolla LE</text>
+  <text x="400" y="175" text-anchor="middle" font-family="system-ui, sans-serif" font-size="18" fill="#46606E">Tokunbo • Automatic • 84,000 km</text>
+</svg>

@@ -1,0 +1,227 @@
+-- Standalone PostgreSQL Schema for Marketly (Coolify / Docker / Managed Postgres)
+-- Safe to run idempotently via CREATE TABLE IF NOT EXISTS
+
+create extension if not exists "pgcrypto";
+
+create table if not exists public.profiles (
+  id text primary key,
+  full_name text not null,
+  email text not null unique,
+  password_hash text not null,
+  phone_e164 text,
+  phone_public boolean not null default false,
+  account_type text not null default 'individual' check (account_type in ('individual', 'business')),
+  business_name text,
+  business_slug text unique,
+  business_bio text,
+  opening_hours text,
+  state text not null default 'Lagos',
+  city text not null default 'Ikeja',
+  area text,
+  avatar_url text,
+  phone_verified boolean not null default false,
+  email_verified boolean not null default false,
+  id_verified boolean not null default false,
+  is_admin boolean not null default false,
+  is_suspended boolean not null default false,
+  suspension_reason text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_profiles_phone on public.profiles (phone_e164) where phone_e164 is not null;
+
+create table if not exists public.verification_challenges (
+  id text primary key,
+  user_id text not null references public.profiles(id) on delete cascade,
+  channel text not null check (channel in ('phone', 'email', 'id')),
+  target text not null,
+  code_hash text not null,
+  expires_at timestamptz not null,
+  verified_at timestamptz,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.listings (
+  id text primary key,
+  seller_id text not null references public.profiles(id) on delete cascade,
+  title text not null,
+  description text not null,
+  category text not null check (category in (
+    'phones', 'electronics', 'vehicles', 'property', 'furniture', 'fashion', 'services', 'other'
+  )),
+  condition text not null default 'nigerian_used' check (condition in (
+    'brand_new', 'foreign_used', 'nigerian_used', 'refurbished', 'not_applicable'
+  )),
+  price_ngn bigint not null check (price_ngn >= 0),
+  previous_price_ngn bigint,
+  is_negotiable boolean not null default true,
+  state text not null,
+  city text not null,
+  area text not null,
+  attributes jsonb not null default '{}'::jsonb,
+  photos jsonb not null default '[]'::jsonb,
+  status text not null default 'draft' check (status in ('draft', 'active', 'reserved', 'sold', 'removed')),
+  views_count integer not null default 0,
+  saves_count integer not null default 0,
+  enquiries_count integer not null default 0,
+  is_promoted boolean not null default false,
+  promoted_until timestamptz,
+  renewed_at timestamptz not null default now(),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_listings_status_category on public.listings (status, category, renewed_at desc);
+create index if not exists idx_listings_location on public.listings (state, city) where status = 'active';
+create index if not exists idx_listings_seller on public.listings (seller_id, updated_at desc);
+create index if not exists idx_listings_attributes_gin on public.listings using gin (attributes);
+
+create table if not exists public.saved_listings (
+  user_id text not null references public.profiles(id) on delete cascade,
+  listing_id text not null references public.listings(id) on delete cascade,
+  created_at timestamptz not null default now(),
+  primary key (user_id, listing_id)
+);
+
+create table if not exists public.saved_searches (
+  id text primary key,
+  user_id text not null references public.profiles(id) on delete cascade,
+  name text not null,
+  query text not null default '',
+  category text not null default '',
+  state text not null default '',
+  city text not null default '',
+  min_price bigint,
+  max_price bigint,
+  condition text not null default '',
+  attributes jsonb not null default '{}'::jsonb,
+  notify_in_app boolean not null default true,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.alerts (
+  id text primary key,
+  user_id text not null references public.profiles(id) on delete cascade,
+  type text not null check (type in ('saved_search_match', 'price_drop', 'buyer_request_match')),
+  title text not null,
+  body text not null,
+  listing_id text references public.listings(id) on delete set null,
+  saved_search_id text references public.saved_searches(id) on delete set null,
+  is_read boolean not null default false,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_alerts_user on public.alerts (user_id, created_at desc);
+
+create table if not exists public.conversations (
+  id text primary key,
+  listing_id text not null references public.listings(id) on delete cascade,
+  buyer_id text not null references public.profiles(id) on delete cascade,
+  seller_id text not null references public.profiles(id) on delete cascade,
+  collection_note text,
+  share_seller_phone boolean not null default false,
+  last_message_at timestamptz not null default now(),
+  created_at timestamptz not null default now(),
+  unique (listing_id, buyer_id),
+  check (buyer_id <> seller_id)
+);
+
+create table if not exists public.offers (
+  id text primary key,
+  conversation_id text not null references public.conversations(id) on delete cascade,
+  listing_id text not null references public.listings(id) on delete cascade,
+  buyer_id text not null references public.profiles(id) on delete cascade,
+  seller_id text not null references public.profiles(id) on delete cascade,
+  amount_ngn bigint not null check (amount_ngn > 0),
+  proposed_by text not null check (proposed_by in ('buyer', 'seller')),
+  note text,
+  status text not null default 'pending' check (status in ('pending', 'countered', 'accepted', 'declined', 'withdrawn')),
+  parent_offer_id text references public.offers(id) on delete set null,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create table if not exists public.messages (
+  id text primary key,
+  conversation_id text not null references public.conversations(id) on delete cascade,
+  sender_id text not null references public.profiles(id) on delete cascade,
+  kind text not null default 'text' check (kind in ('text', 'offer', 'collection_details', 'system')),
+  body text not null,
+  offer_id text references public.offers(id) on delete set null,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_messages_conversation on public.messages (conversation_id, created_at asc);
+
+create table if not exists public.blocks (
+  blocker_id text not null references public.profiles(id) on delete cascade,
+  blocked_id text not null references public.profiles(id) on delete cascade,
+  created_at timestamptz not null default now(),
+  primary key (blocker_id, blocked_id),
+  check (blocker_id <> blocked_id)
+);
+
+create table if not exists public.reports (
+  id text primary key,
+  reporter_id text not null references public.profiles(id) on delete cascade,
+  target_type text not null check (target_type in ('listing', 'account', 'conversation')),
+  target_listing_id text references public.listings(id) on delete set null,
+  target_user_id text references public.profiles(id) on delete set null,
+  conversation_id text references public.conversations(id) on delete set null,
+  reason text not null,
+  details text,
+  status text not null default 'open' check (status in ('open', 'reviewed', 'resolved', 'dismissed')),
+  reviewed_by text references public.profiles(id) on delete set null,
+  resolution_note text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create table if not exists public.moderation_audit_logs (
+  id text primary key,
+  actor_id text not null references public.profiles(id) on delete restrict,
+  action text not null check (action in (
+    'remove_listing', 'restore_listing', 'suspend_account', 'unsuspend_account',
+    'resolve_report', 'dismiss_report', 'promote_listing', 'unpromote_listing'
+  )),
+  target_listing_id text references public.listings(id) on delete set null,
+  target_user_id text references public.profiles(id) on delete set null,
+  report_id text references public.reports(id) on delete set null,
+  reason text not null,
+  metadata jsonb not null default '{}'::jsonb,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.buyer_requests (
+  id text primary key,
+  buyer_id text not null references public.profiles(id) on delete cascade,
+  title text not null,
+  category text not null check (category in (
+    'phones', 'electronics', 'vehicles', 'property', 'furniture', 'fashion', 'services', 'other'
+  )),
+  max_budget_ngn bigint not null check (max_budget_ngn > 0),
+  state text not null,
+  city text not null,
+  description text not null,
+  status text not null default 'open' check (status in ('open', 'fulfilled', 'closed')),
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.buyer_request_responses (
+  id text primary key,
+  request_id text not null references public.buyer_requests(id) on delete cascade,
+  seller_id text not null references public.profiles(id) on delete cascade,
+  listing_id text not null references public.listings(id) on delete cascade,
+  message text not null,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.rate_limit_events (
+  id text primary key default gen_random_uuid()::text,
+  user_id text not null references public.profiles(id) on delete cascade,
+  action text not null,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_rate_limit_lookup on public.rate_limit_events (user_id, action, created_at desc);

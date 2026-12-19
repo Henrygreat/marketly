@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600" fill="none">
+  <rect width="800" height="600" fill="#ECF4F0"/>
+  <rect x="225" y="145" width="350" height="300" rx="28" fill="#262E2A"/>
+  <rect x="255" y="115" width="290" height="45" rx="18" fill="#46524C"/>
+  <rect x="275" y="205" width="250" height="110" rx="14" fill="#131916"/>
+  <text x="400" y="272" text-anchor="middle" font-family="system-ui, sans-serif" font-size="34" font-weight="800" fill="#47B480">100% • 1024Wh</text>
+  <text x="400" y="505" text-anchor="middle" font-family="system-ui, sans-serif" font-size="22" font-weight="700" fill="#181D1A">EcoFlow Delta 2 Portable Power</text>
+</svg>

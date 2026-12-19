@@ -1,0 +1,907 @@
+'use client';
+
+import { useCallback, useEffect, useState } from 'react';
+import Link from 'next/link';
+import {
+  BadgeCheck,
+  Bookmark,
+  CheckCircle2,
+  Edit3,
+  Eye,
+  LogOut,
+  MessageSquare,
+  PlusCircle,
+  RefreshCw,
+  ShieldCheck,
+  Store,
+  Trash2,
+} from 'lucide-react';
+import { formatMemberSince, formatNaira, formatRelativeTime } from '@/lib/format';
+import { ALL_STATES, formatNigerianPhoneDisplay, getCitiesForState } from '@/lib/nigeria';
+import type { ListingStatus, ListingWithSeller } from '@/lib/types';
+import { useAuth } from '@/components/AuthProvider';
+import { VerificationBadges } from '@/components/VerificationBadges';
+
+export default function AccountPage() {
+  const {
+    user,
+    loading: authLoading,
+    backend,
+    demoAccounts,
+    refreshSession,
+    switchDemoAccount,
+    logout,
+  } = useAuth();
+
+  // Auth forms
+  const [authTab, setAuthTab] = useState<'login' | 'register'>('login');
+  const [emailOrPhone, setEmailOrPhone] = useState('');
+  const [password, setPassword] = useState('');
+  const [fullName, setFullName] = useState('');
+  const [regEmail, setRegEmail] = useState('');
+  const [regPhone, setRegPhone] = useState('+234');
+  const [regState, setRegState] = useState('Lagos');
+  const [regCity, setRegCity] = useState('Ikeja');
+  const [regAccountType, setRegAccountType] = useState<'individual' | 'business'>('individual');
+  const [regBusinessName, setRegBusinessName] = useState('');
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [authBusy, setAuthBusy] = useState(false);
+
+  // Seller Dashboard listings
+  const [myListings, setMyListings] = useState<ListingWithSeller[]>([]);
+  const [loadingListings, setLoadingListings] = useState(false);
+
+  // Profile editing
+  const [profilePhone, setProfilePhone] = useState('');
+  const [profileBio, setProfileBio] = useState('');
+  const [profileHours, setProfileHours] = useState('');
+  const [profileBusinessName, setProfileBusinessName] = useState('');
+  const [profileAccountType, setProfileAccountType] = useState<'individual' | 'business'>(
+    'individual'
+  );
+  const [profileMsg, setProfileMsg] = useState<string | null>(null);
+
+  // Verification OTP flow
+  const [challenge, setChallenge] = useState<{
+    challengeId: string;
+    channel: 'phone' | 'email' | 'id';
+    target: string;
+    devHintCode: string;
+  } | null>(null);
+  const [otpInput, setOtpInput] = useState('');
+  const [verifyMsg, setVerifyMsg] = useState<string | null>(null);
+
+  const loadMyListings = useCallback(async () => {
+    if (!user) return;
+    setLoadingListings(true);
+    try {
+      const res = await fetch('/api/listings?mine=1', { cache: 'no-store' });
+      if (res.ok) {
+        const data = await res.json();
+        setMyListings(data.listings ?? []);
+      }
+    } finally {
+      setLoadingListings(false);
+    }
+  }, [user]);
+
+  useEffect(() => {
+    if (user) {
+      setProfilePhone(user.phoneE164 ?? '');
+      setProfileBio(user.businessBio ?? '');
+      setProfileHours(user.openingHours ?? '');
+      setProfileBusinessName(user.businessName ?? '');
+      setProfileAccountType(user.accountType);
+      loadMyListings();
+    }
+  }, [user, loadMyListings]);
+
+  async function handleLoginSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setAuthError(null);
+    setAuthBusy(true);
+    try {
+      const res = await fetch('/api/auth/session', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode: 'login', emailOrPhone, password }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Sign-in failed.');
+      await refreshSession();
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Sign-in failed.');
+    } finally {
+      setAuthBusy(false);
+    }
+  }
+
+  async function handleRegisterSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setAuthError(null);
+    setAuthBusy(true);
+    try {
+      const res = await fetch('/api/auth/session', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          mode: 'register',
+          fullName,
+          email: regEmail,
+          phone: regPhone,
+          password,
+          state: regState,
+          city: regCity,
+          accountType: regAccountType,
+          businessName: regBusinessName,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Registration failed.');
+      await refreshSession();
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Registration failed.');
+    } finally {
+      setAuthBusy(false);
+    }
+  }
+
+  async function handleListingUpdate(
+    listingId: string,
+    patch: { status?: ListingStatus; renew?: boolean }
+  ) {
+    const res = await fetch(`/api/listings/${listingId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    });
+    if (res.ok) {
+      await loadMyListings();
+    }
+  }
+
+  async function handleDeleteDraft(listingId: string) {
+    const res = await fetch(`/api/listings/${listingId}`, { method: 'DELETE' });
+    if (res.ok) {
+      await loadMyListings();
+    }
+  }
+
+  async function handleSaveProfile(e: React.FormEvent) {
+    e.preventDefault();
+    setProfileMsg(null);
+    const res = await fetch('/api/profile', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        phone: profilePhone,
+        accountType: profileAccountType,
+        businessName: profileBusinessName || null,
+        businessBio: profileBio || null,
+        openingHours: profileHours || null,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      setProfileMsg(data.error || 'Failed to save profile.');
+      return;
+    }
+    setProfileMsg('Profile saved.');
+    await refreshSession();
+  }
+
+  async function handleRequestVerification(channel: 'phone' | 'email' | 'id') {
+    setVerifyMsg(null);
+    const res = await fetch('/api/profile/verify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        step: 'request',
+        channel,
+        targetOverride: channel === 'phone' ? profilePhone : undefined,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      setVerifyMsg(data.error || 'Could not start verification.');
+      return;
+    }
+    setChallenge(data);
+    setOtpInput('');
+  }
+
+  async function handleConfirmVerification(e: React.FormEvent) {
+    e.preventDefault();
+    if (!challenge) return;
+    setVerifyMsg(null);
+    const res = await fetch('/api/profile/verify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        step: 'confirm',
+        challengeId: challenge.challengeId,
+        code: otpInput,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      setVerifyMsg(data.error || 'Incorrect code.');
+      return;
+    }
+    setChallenge(null);
+    setOtpInput('');
+    setVerifyMsg('Verification passed! Badge awarded to your profile.');
+    await refreshSession();
+  }
+
+  if (authLoading) {
+    return <div className="h-48 animate-pulse rounded-3xl bg-white" />;
+  }
+
+  // LOGGED OUT VIEW
+  if (!user) {
+    return (
+      <div className="mx-auto grid max-w-4xl grid-cols-1 gap-6 lg:grid-cols-12">
+        <div className="rounded-3xl border border-surface-border bg-white p-6 shadow-card lg:col-span-7">
+          <div className="flex gap-2 rounded-2xl bg-surface p-1">
+            <button
+              type="button"
+              onClick={() => setAuthTab('login')}
+              className={`flex-1 rounded-xl py-2 text-sm font-semibold ${
+                authTab === 'login' ? 'bg-white text-ink shadow-sm' : 'text-ink-muted'
+              }`}
+            >
+              Sign In
+            </button>
+            <button
+              type="button"
+              onClick={() => setAuthTab('register')}
+              className={`flex-1 rounded-xl py-2 text-sm font-semibold ${
+                authTab === 'register' ? 'bg-white text-ink shadow-sm' : 'text-ink-muted'
+              }`}
+            >
+              Create Account
+            </button>
+          </div>
+
+          {authError && (
+            <div className="mt-4 rounded-xl border border-red-200 bg-red-50 p-3 text-xs font-semibold text-red-800">
+              {authError}
+            </div>
+          )}
+
+          {authTab === 'login' ? (
+            <form onSubmit={handleLoginSubmit} className="mt-5 space-y-4">
+              <div>
+                <label className="mb-1 block text-xs font-bold text-ink">
+                  Email or +234 Phone Number
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={emailOrPhone}
+                  onChange={(e) => setEmailOrPhone(e.target.value)}
+                  placeholder="amina.bello@example.ng or +234809..."
+                  className="h-11 w-full rounded-xl border border-surface-border bg-surface px-3 text-sm"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-bold text-ink">Password</label>
+                <input
+                  type="password"
+                  required
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="••••••••"
+                  className="h-11 w-full rounded-xl border border-surface-border bg-surface px-3 text-sm"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={authBusy}
+                className="h-11 w-full rounded-xl bg-brand-600 text-sm font-semibold text-white hover:bg-brand-700 disabled:opacity-50"
+              >
+                {authBusy ? 'Signing in...' : 'Sign In'}
+              </button>
+            </form>
+          ) : (
+            <form onSubmit={handleRegisterSubmit} className="mt-5 space-y-3.5">
+              <div>
+                <label className="mb-1 block text-xs font-bold text-ink">Full Name *</label>
+                <input
+                  type="text"
+                  required
+                  value={fullName}
+                  onChange={(e) => setFullName(e.target.value)}
+                  placeholder="e.g. Emeka Nwosu"
+                  className="h-10 w-full rounded-xl border border-surface-border bg-surface px-3 text-sm"
+                />
+              </div>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-ink">Email *</label>
+                  <input
+                    type="email"
+                    required
+                    value={regEmail}
+                    onChange={(e) => setRegEmail(e.target.value)}
+                    placeholder="emeka@example.ng"
+                    className="h-10 w-full rounded-xl border border-surface-border bg-surface px-3 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-ink">
+                    +234 Phone (Optional)
+                  </label>
+                  <input
+                    type="tel"
+                    value={regPhone}
+                    onChange={(e) => setRegPhone(e.target.value)}
+                    placeholder="+2348031234567"
+                    className="h-10 w-full rounded-xl border border-surface-border bg-surface px-3 text-sm"
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-ink">State</label>
+                  <select
+                    value={regState}
+                    onChange={(e) => {
+                      setRegState(e.target.value);
+                      setRegCity(getCitiesForState(e.target.value)[0] ?? '');
+                    }}
+                    className="h-10 w-full rounded-xl border border-surface-border bg-surface px-3 text-sm"
+                  >
+                    {ALL_STATES.map((s) => (
+                      <option key={s} value={s}>
+                        {s}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-ink">City</label>
+                  <select
+                    value={regCity}
+                    onChange={(e) => setRegCity(e.target.value)}
+                    className="h-10 w-full rounded-xl border border-surface-border bg-surface px-3 text-sm"
+                  >
+                    {getCitiesForState(regState).map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-ink">Account Type</label>
+                  <select
+                    value={regAccountType}
+                    onChange={(e) =>
+                      setRegAccountType(e.target.value as 'individual' | 'business')
+                    }
+                    className="h-10 w-full rounded-xl border border-surface-border bg-surface px-3 text-sm"
+                  >
+                    <option value="individual">Individual</option>
+                    <option value="business">Business Storefront</option>
+                  </select>
+                </div>
+                {regAccountType === 'business' && (
+                  <div>
+                    <label className="mb-1 block text-xs font-bold text-ink">Business Name</label>
+                    <input
+                      type="text"
+                      value={regBusinessName}
+                      onChange={(e) => setRegBusinessName(e.target.value)}
+                      placeholder="e.g. Naija Gadgets"
+                      className="h-10 w-full rounded-xl border border-surface-border bg-surface px-3 text-sm"
+                    />
+                  </div>
+                )}
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-bold text-ink">Password *</label>
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="At least 6 characters"
+                  className="h-10 w-full rounded-xl border border-surface-border bg-surface px-3 text-sm"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={authBusy}
+                className="h-11 w-full rounded-xl bg-brand-600 text-sm font-semibold text-white hover:bg-brand-700 disabled:opacity-50"
+              >
+                {authBusy ? 'Creating account...' : 'Create Marketly Account'}
+              </button>
+            </form>
+          )}
+        </div>
+
+        {/* Sandbox Quick Account Switcher */}
+        {demoAccounts.length > 0 && (
+          <div className="rounded-3xl border border-brand-200 bg-brand-50/50 p-5 lg:col-span-5">
+            <h2 className="font-display text-lg font-bold text-ink">
+              Quick Demo Accounts (Sandbox)
+            </h2>
+            <p className="mt-1 text-xs text-ink-muted">
+              Switch between fictional Nigerian sellers, buyers, and moderator to test multi-user
+              negotiations. Password for manual login: <code className="font-bold">Marketly123!</code>
+            </p>
+            <div className="mt-4 space-y-2.5">
+              {demoAccounts.map((acc) => (
+                <button
+                  key={acc.id}
+                  type="button"
+                  onClick={() => switchDemoAccount(acc.id)}
+                  className="flex w-full items-center justify-between rounded-2xl border border-surface-border bg-white p-3 text-left transition hover:border-brand-400"
+                >
+                  <div>
+                    <p className="text-sm font-bold text-ink">{acc.fullName}</p>
+                    <p className="text-xs text-ink-muted">{acc.roleLabel}</p>
+                  </div>
+                  <span className="rounded-lg bg-brand-50 px-2.5 py-1 text-xs font-semibold text-brand-700">
+                    Use
+                  </span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // LOGGED IN SELLER & ACCOUNT DASHBOARD
+  return (
+    <div className="space-y-6">
+      {/* Header Profile Summary */}
+      <section className="flex flex-wrap items-center justify-between gap-4 rounded-3xl border border-surface-border bg-white p-5 shadow-card sm:p-6">
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h1 className="font-display text-2xl font-bold text-ink">
+              {user.businessName || user.fullName}
+            </h1>
+            {user.isAdmin && (
+              <Link
+                href="/admin"
+                className="rounded-full bg-accent-50 px-3 py-0.5 text-xs font-bold text-accent-700 ring-1 ring-accent-200"
+              >
+                Moderator Dashboard →
+              </Link>
+            )}
+          </div>
+          <p className="text-xs text-ink-muted">
+            {user.email} • {user.city}, {user.state} • Member since{' '}
+            {formatMemberSince(user.createdAt)}
+          </p>
+          <VerificationBadges
+            phoneVerified={user.phoneVerified}
+            emailVerified={user.emailVerified}
+            idVerified={user.idVerified}
+          />
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5">
+          {user.businessSlug && (
+            <Link
+              href={`/store/${user.businessSlug}`}
+              className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-brand-200 bg-brand-50 px-4 text-xs font-semibold text-brand-800"
+            >
+              <Store className="h-4 w-4" />
+              My Storefront
+            </Link>
+          )}
+          <Link
+            href="/sell"
+            className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-accent-500 px-4 text-xs font-semibold text-white"
+          >
+            <PlusCircle className="h-4 w-4" />
+            New Listing
+          </Link>
+          <button
+            type="button"
+            onClick={logout}
+            className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-surface-border bg-white px-4 text-xs font-semibold text-ink-muted hover:text-ink"
+          >
+            <LogOut className="h-4 w-4" />
+            Sign Out
+          </button>
+        </div>
+      </section>
+
+      {/* Seller Listings Dashboard */}
+      <section className="space-y-4 rounded-3xl border border-surface-border bg-white p-5 shadow-card sm:p-6">
+        <div className="flex items-center justify-between">
+          <div>
+            <h2 className="font-display text-xl font-bold text-ink">My Listings Dashboard</h2>
+            <p className="text-xs text-ink-muted">
+              Track views, saves, and enquiries. Edit, renew, or mark items as reserved/sold.
+            </p>
+          </div>
+        </div>
+
+        {loadingListings ? (
+          <div className="h-28 animate-pulse rounded-2xl bg-surface-muted" />
+        ) : myListings.length === 0 ? (
+          <div className="rounded-2xl border border-dashed border-surface-border bg-surface p-8 text-center">
+            <p className="font-semibold text-ink">You haven&apos;t posted any listings yet</p>
+            <Link
+              href="/sell"
+              className="mt-3 inline-flex h-10 items-center gap-1.5 rounded-xl bg-brand-600 px-4 text-xs font-semibold text-white"
+            >
+              Post Your First Listing
+            </Link>
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {myListings.map((item) => (
+              <div
+                key={item.id}
+                className="flex flex-col justify-between gap-4 rounded-2xl border border-surface-border bg-surface/60 p-4 sm:flex-row sm:items-center"
+              >
+                <div className="flex min-w-0 items-center gap-3.5">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={item.photos[0]?.url || '/seed/iphone-14-pro.svg'}
+                    alt={item.title}
+                    className="h-16 w-20 shrink-0 rounded-xl object-cover bg-white"
+                  />
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span
+                        className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase ${
+                          item.status === 'active'
+                            ? 'bg-brand-100 text-brand-800'
+                            : item.status === 'sold'
+                              ? 'bg-ink text-white'
+                              : item.status === 'reserved'
+                                ? 'bg-accent-100 text-accent-700'
+                                : 'bg-surface-muted text-ink-muted'
+                        }`}
+                      >
+                        {item.status}
+                      </span>
+                      <span className="text-xs text-ink-subtle">
+                        Updated {formatRelativeTime(item.renewedAt)}
+                      </span>
+                    </div>
+                    <Link
+                      href={`/listings/${item.id}`}
+                      className="mt-1 block truncate text-sm font-bold text-ink hover:underline"
+                    >
+                      {item.title}
+                    </Link>
+                    <p className="text-sm font-extrabold text-brand-700">
+                      {formatNaira(item.priceNgn)}
+                    </p>
+                    <div className="mt-1 flex flex-wrap items-center gap-3 text-xs text-ink-muted">
+                      <span className="inline-flex items-center gap-1">
+                        <Eye className="h-3.5 w-3.5" /> {item.viewsCount} views
+                      </span>
+                      <span className="inline-flex items-center gap-1">
+                        <Bookmark className="h-3.5 w-3.5" /> {item.savesCount} saves
+                      </span>
+                      <span className="inline-flex items-center gap-1">
+                        <MessageSquare className="h-3.5 w-3.5" /> {item.enquiriesCount} enquiries
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <Link
+                    href={`/sell/${item.id}`}
+                    className="inline-flex h-9 items-center gap-1 rounded-xl border border-surface-border bg-white px-3 text-xs font-semibold text-ink hover:bg-surface-muted"
+                  >
+                    <Edit3 className="h-3.5 w-3.5" />
+                    Edit
+                  </Link>
+
+                  {item.status === 'draft' && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => handleListingUpdate(item.id, { status: 'active' })}
+                        className="h-9 rounded-xl bg-brand-600 px-3 text-xs font-semibold text-white"
+                      >
+                        Publish
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteDraft(item.id)}
+                        className="inline-flex h-9 items-center gap-1 rounded-xl border border-red-200 bg-white px-3 text-xs font-semibold text-red-700"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        Delete
+                      </button>
+                    </>
+                  )}
+
+                  {item.status === 'active' && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => handleListingUpdate(item.id, { renew: true })}
+                        className="inline-flex h-9 items-center gap-1 rounded-xl border border-surface-border bg-white px-3 text-xs font-semibold text-ink hover:bg-surface-muted"
+                      >
+                        <RefreshCw className="h-3.5 w-3.5" />
+                        Renew
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleListingUpdate(item.id, { status: 'reserved' })}
+                        className="h-9 rounded-xl bg-accent-50 px-3 text-xs font-semibold text-accent-700 hover:bg-accent-100"
+                      >
+                        Mark Reserved
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleListingUpdate(item.id, { status: 'sold' })}
+                        className="inline-flex h-9 items-center gap-1 rounded-xl bg-ink px-3 text-xs font-semibold text-white hover:opacity-90"
+                      >
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        Mark Sold
+                      </button>
+                    </>
+                  )}
+
+                  {(item.status === 'reserved' || item.status === 'sold') && (
+                    <>
+                      {item.status === 'reserved' && (
+                        <button
+                          type="button"
+                          onClick={() => handleListingUpdate(item.id, { status: 'sold' })}
+                          className="h-9 rounded-xl bg-ink px-3 text-xs font-semibold text-white"
+                        >
+                          Mark Sold
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => handleListingUpdate(item.id, { status: 'active' })}
+                        className="h-9 rounded-xl border border-brand-300 bg-brand-50 px-3 text-xs font-semibold text-brand-800"
+                      >
+                        Relist as Active
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* Trust & Verification Center + Profile Settings */}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+        <section className="space-y-4 rounded-3xl border border-surface-border bg-white p-5 shadow-card sm:p-6">
+          <div className="flex items-center gap-2">
+            <ShieldCheck className="h-5 w-5 text-brand-600" />
+            <h2 className="font-display text-lg font-bold text-ink">
+              Trust &amp; Verification Checks
+            </h2>
+          </div>
+          <p className="text-xs text-ink-muted">
+            Verification badges are awarded only after passing the corresponding check.
+          </p>
+
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between rounded-2xl border border-surface-border bg-surface p-3.5">
+              <div>
+                <p className="text-sm font-bold text-ink">+234 Phone Verification</p>
+                <p className="text-xs text-ink-muted">
+                  {user.phoneE164 ? formatNigerianPhoneDisplay(user.phoneE164) : 'No phone saved'}
+                </p>
+              </div>
+              {user.phoneVerified ? (
+                <span className="inline-flex items-center gap-1 text-xs font-bold text-brand-700">
+                  <BadgeCheck className="h-4 w-4" /> Verified
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => handleRequestVerification('phone')}
+                  className="rounded-xl bg-brand-600 px-3 py-1.5 text-xs font-semibold text-white"
+                >
+                  Verify +234
+                </button>
+              )}
+            </div>
+
+            <div className="flex items-center justify-between rounded-2xl border border-surface-border bg-surface p-3.5">
+              <div>
+                <p className="text-sm font-bold text-ink">Email Verification</p>
+                <p className="text-xs text-ink-muted">{user.email}</p>
+              </div>
+              {user.emailVerified ? (
+                <span className="inline-flex items-center gap-1 text-xs font-bold text-brand-700">
+                  <BadgeCheck className="h-4 w-4" /> Verified
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => handleRequestVerification('email')}
+                  className="rounded-xl bg-brand-600 px-3 py-1.5 text-xs font-semibold text-white"
+                >
+                  Verify Email
+                </button>
+              )}
+            </div>
+
+            <div className="flex items-center justify-between rounded-2xl border border-surface-border bg-surface p-3.5">
+              <div>
+                <p className="text-sm font-bold text-ink">ID / Business Verification</p>
+                <p className="text-xs text-ink-muted">NIN / CAC seller identity check</p>
+              </div>
+              {user.idVerified ? (
+                <span className="inline-flex items-center gap-1 text-xs font-bold text-accent-700">
+                  <BadgeCheck className="h-4 w-4" /> Verified
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => handleRequestVerification('id')}
+                  className="rounded-xl bg-accent-500 px-3 py-1.5 text-xs font-semibold text-white"
+                >
+                  Run ID Check
+                </button>
+              )}
+            </div>
+          </div>
+
+          {challenge && (
+            <form
+              onSubmit={handleConfirmVerification}
+              className="space-y-2.5 rounded-2xl border border-brand-300 bg-brand-50 p-4"
+            >
+              <p className="text-xs font-bold text-brand-900">
+                Enter 6-digit code sent to {challenge.target}
+              </p>
+              {challenge.devHintCode ? (
+                <p className="text-xs text-brand-800">
+                  Sandbox OTP preview code: <strong>{challenge.devHintCode}</strong>
+                </p>
+              ) : (
+                <p className="text-xs text-brand-800">
+                  Check your {challenge.channel} for the 6-digit verification code.
+                </p>
+              )}
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={otpInput}
+                  onChange={(e) => setOtpInput(e.target.value)}
+                  placeholder="6-digit code"
+                  className="h-10 flex-1 rounded-xl border border-brand-200 bg-white px-3 text-sm font-bold"
+                />
+                <button
+                  type="submit"
+                  className="rounded-xl bg-brand-600 px-4 text-xs font-semibold text-white"
+                >
+                  Confirm
+                </button>
+              </div>
+            </form>
+          )}
+
+          {verifyMsg && (
+            <p className="rounded-xl bg-brand-50 p-2.5 text-xs font-semibold text-brand-800">
+              {verifyMsg}
+            </p>
+          )}
+        </section>
+
+        {/* Profile & Business Storefront Settings */}
+        <section className="space-y-4 rounded-3xl border border-surface-border bg-white p-5 shadow-card sm:p-6">
+          <h2 className="font-display text-lg font-bold text-ink">
+            Profile &amp; Business Storefront Settings
+          </h2>
+          <form onSubmit={handleSaveProfile} className="space-y-3">
+            <div>
+              <label className="mb-1 block text-xs font-bold text-ink">+234 Phone Number</label>
+              <input
+                type="tel"
+                value={profilePhone}
+                onChange={(e) => setProfilePhone(e.target.value)}
+                placeholder="+2348031234567"
+                className="h-10 w-full rounded-xl border border-surface-border bg-surface px-3 text-sm"
+              />
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-bold text-ink">Account Mode</label>
+              <select
+                value={profileAccountType}
+                onChange={(e) =>
+                  setProfileAccountType(e.target.value as 'individual' | 'business')
+                }
+                className="h-10 w-full rounded-xl border border-surface-border bg-surface px-3 text-sm"
+              >
+                <option value="individual">Individual Seller</option>
+                <option value="business">Business Storefront</option>
+              </select>
+            </div>
+
+            {profileAccountType === 'business' && (
+              <>
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-ink">Business Name</label>
+                  <input
+                    type="text"
+                    value={profileBusinessName}
+                    onChange={(e) => setProfileBusinessName(e.target.value)}
+                    className="h-10 w-full rounded-xl border border-surface-border bg-surface px-3 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-ink">Opening Hours</label>
+                  <input
+                    type="text"
+                    value={profileHours}
+                    onChange={(e) => setProfileHours(e.target.value)}
+                    placeholder="Mon–Sat: 9:00 AM – 6:00 PM"
+                    className="h-10 w-full rounded-xl border border-surface-border bg-surface px-3 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-ink">Storefront Bio</label>
+                  <textarea
+                    rows={2}
+                    value={profileBio}
+                    onChange={(e) => setProfileBio(e.target.value)}
+                    className="w-full rounded-xl border border-surface-border bg-surface p-2.5 text-sm"
+                  />
+                </div>
+              </>
+            )}
+
+            {profileMsg && (
+              <p className="text-xs font-semibold text-brand-700">{profileMsg}</p>
+            )}
+
+            <button
+              type="submit"
+              className="h-10 rounded-xl bg-brand-600 px-5 text-xs font-semibold text-white hover:bg-brand-700"
+            >
+              Save Profile Settings
+            </button>
+          </form>
+
+          {demoAccounts.length > 0 && (
+            <div className="border-t border-surface-border pt-4">
+              <p className="mb-2 text-xs font-bold uppercase tracking-wider text-ink-muted">
+                Switch Sandbox Account
+              </p>
+              <div className="flex flex-wrap gap-1.5">
+                {demoAccounts.map((acc) => (
+                  <button
+                    key={acc.id}
+                    type="button"
+                    disabled={acc.id === user.id}
+                    onClick={() => switchDemoAccount(acc.id)}
+                    className={`rounded-lg px-2.5 py-1 text-xs font-semibold ${
+                      acc.id === user.id
+                        ? 'bg-brand-600 text-white'
+                        : 'border border-surface-border bg-surface text-ink hover:bg-surface-muted'
+                    }`}
+                  >
+                    {acc.fullName.split(' ')[0]}
+                    {acc.isAdmin ? ' (Mod)' : ''}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </section>
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600" fill="none">
+  <rect width="800" height="600" fill="#F3F0FA"/>
+  <circle cx="620" cy="140" r="180" fill="#E4DCF7"/>
+  <circle cx="160" cy="490" r="140" fill="#EAE4FA"/>
+  <rect x="265" y="72" width="270" height="456" rx="40" fill="#2A2238" stroke="#181224" stroke-width="8"/>
+  <rect x="282" y="92" width="236" height="416" rx="28" fill="#4B3B6B"/>
+  <rect x="362" y="106" width="76" height="20" rx="10" fill="#181224"/>
+  <rect x="298" y="128" width="98" height="106" rx="24" fill="#372B50" stroke="#66538C" stroke-width="4"/>
+  <circle cx="326" cy="158" r="18" fill="#171321" stroke="#8F7BB8" stroke-width="3"/>
+  <circle cx="326" cy="204" r="18" fill="#171321" stroke="#8F7BB8" stroke-width="3"/>
+  <circle cx="368" cy="181" r="18" fill="#171321" stroke="#8F7BB8" stroke-width="3"/>
+  <text x="400" y="390" text-anchor="middle" font-family="system-ui, sans-serif" font-size="24" font-weight="700" fill="#FFFFFF">iPhone 14 Pro</text>
+  <text x="400" y="424" text-anchor="middle" font-family="system-ui, sans-serif" font-size="16" fill="#DDD4F4">256GB • 92% Battery Health</text>
+</svg>

@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600" fill="none">
+  <rect width="800" height="600" fill="#EDF0F3"/>
+  <rect x="175" y="130" width="450" height="275" rx="20" fill="#1F2429" stroke="#9AA3AC" stroke-width="8"/>
+  <rect x="195" y="150" width="410" height="235" rx="8" fill="#0E6B47"/>
+  <path d="M120 415h560l-30 42H150l-30-42z" fill="#B6BEC7"/>
+  <text x="400" y="258" text-anchor="middle" font-family="system-ui, sans-serif" font-size="28" font-weight="800" fill="#FFFFFF">MacBook Pro 14&quot;</text>
+  <text x="400" y="298" text-anchor="middle" font-family="system-ui, sans-serif" font-size="18" fill="#D6F2E2">M2 Pro • 16GB RAM • 512GB SSD</text>
+</svg>
