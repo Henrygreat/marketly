@@ -64,6 +64,15 @@ function getPool(): Pool {
   return poolInstance;
 }
 
+export async function closePostgresPool(): Promise<void> {
+  if (poolInstance) {
+    const closing = poolInstance;
+    poolInstance = null;
+    initPromise = null;
+    await closing.end();
+  }
+}
+
 async function runSchemaMigrationsOnly(client: PoolClient): Promise<void> {
   const migrationPath = path.join(process.cwd(), 'migrations', 'postgres', '001_initial.sql');
   const sql = fs.readFileSync(migrationPath, 'utf8');

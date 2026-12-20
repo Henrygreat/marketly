@@ -27,6 +27,8 @@
     "zod": "^3.24.2"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "^0.6.3",
+    "@electric-sql/pglite-socket": "^0.3.4",
     "@types/node": "^20.17.19",
     "@types/pg": "^8.11.0",
     "@types/react": "^18.3.18",

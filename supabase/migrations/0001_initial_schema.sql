@@ -245,7 +245,7 @@ create table if not exists public.moderation_audit_logs (
   action text not null check (action in (
     'remove_listing', 'restore_listing', 'approve_listing', 'suspend_account', 'unsuspend_account',
     'resolve_report', 'dismiss_report', 'promote_listing', 'unpromote_listing',
-    'external_verify', 'external_revoke', 'resolve_appeal'
+    'external_verify', 'external_revoke', 'resolve_appeal', 'security_admin_recovery'
   )),
   target_listing_id uuid references public.listings(id) on delete set null,
   target_user_id uuid references public.profiles(id) on delete set null,

@@ -1,7 +1,12 @@
 -- Standalone PostgreSQL Schema for Marketly (Coolify / Docker / Managed Postgres)
 -- Idempotent across fresh and existing deployments
 
-create extension if not exists "pgcrypto";
+do $$
+begin
+  if exists (select 1 from pg_available_extensions where name = 'pgcrypto') then
+    create extension if not exists "pgcrypto";
+  end if;
+end $$;
 
 create table if not exists public.profiles (
   id text primary key,
@@ -282,7 +287,7 @@ alter table public.moderation_audit_logs drop constraint if exists moderation_au
 alter table public.moderation_audit_logs add constraint moderation_audit_logs_action_check check (action in (
   'remove_listing', 'restore_listing', 'approve_listing', 'suspend_account', 'unsuspend_account',
   'resolve_report', 'dismiss_report', 'promote_listing', 'unpromote_listing',
-  'external_verify', 'external_revoke', 'resolve_appeal'
+  'external_verify', 'external_revoke', 'resolve_appeal', 'security_admin_recovery'
 ));
 
 create table if not exists public.buyer_requests (

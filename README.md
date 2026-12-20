@@ -80,14 +80,19 @@ After the first `ADMIN` account is created, Marketly writes a persistent bootstr
 
 ### Production Admin Password Reset & Compromised Account Containment
 
-To revoke any legacy `admin@marketly.ng` access, replace or rotate your administrator credentials, and immediately invalidate all existing user/admin sessions globally:
+To recover a seeded/compromised administrator (`admin@marketly.ng`) by replacing its email, rotating to a strong unique password, wiping demo profile fields, invalidating all active sessions, and writing a `security_admin_recovery` audit log inside a single PostgreSQL transaction:
 
 ```bash
-# Inside Coolify standalone Docker container (or repo checkout):
-ADMIN_EMAIL="your-real-admin@yourdomain.com" NEW_ADMIN_PASSWORD="<strong-unique-password>" node scripts/reset-admin-password.cjs
+# Inside Coolify container terminal (or from repo checkout):
+DATABASE_URL="<postgres-url>" \
+CURRENT_ADMIN_EMAIL="admin@marketly.ng" \
+NEW_ADMIN_EMAIL="your-genuine-admin@yourdomain.com" \
+NEW_ADMIN_PASSWORD="<strong-unique-12+-char-password>" \
+NEW_ADMIN_NAME="Your Name" \
+node scripts/reset-admin-password.cjs
 ```
 
-Then rotate `MARKETLY_SESSION_SECRET` (and `MARKETLY_VERIFICATION_WEBHOOK_SECRET` if exposed) in Coolify environment variables and redeploy.
+Then unset `NEW_ADMIN_PASSWORD`, rotate `MARKETLY_SESSION_SECRET` (and `MARKETLY_VERIFICATION_WEBHOOK_SECRET` if exposed) in Coolify environment variables, and redeploy.
 
 ### Option B: Docker Compose Stack
 Use the included `docker-compose.yml` (`postgres:16-alpine` + `web` + `marketly_pg_data` + `marketly_uploads` volumes).

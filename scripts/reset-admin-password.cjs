@@ -8,7 +8,6 @@ const { Pool } = require('pg');
 
 const LOCK_ID = 92837462;
 const COMPROMISED_SEEDED_EMAIL = 'admin@marketly.ng';
-const COMPROMISED_SEEDED_ID = 'user-kemi-admin';
 const COMPROMISED_PASSWORD_SHA256 = new Set([
   'bec44dcb30f9fc14ab95d81721b72d4f84bd8116e68cac57a738c29e1efa7a31',
 ]);
@@ -25,6 +24,24 @@ function isCompromisedPassword(password) {
 }
 
 function validateResetAdminEnv(env = process.env) {
+  const currentEmail = (env.CURRENT_ADMIN_EMAIL || '').trim().toLowerCase();
+  if (!currentEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(currentEmail)) {
+    throw new Error('CURRENT_ADMIN_EMAIL environment variable must be a valid email address.');
+  }
+
+  const newEmail = (env.NEW_ADMIN_EMAIL || '').trim().toLowerCase();
+  if (!newEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(newEmail)) {
+    throw new Error('NEW_ADMIN_EMAIL environment variable must be a valid email address.');
+  }
+  if (newEmail === COMPROMISED_SEEDED_EMAIL) {
+    throw new Error(
+      'NEW_ADMIN_EMAIL cannot be the compromised admin@marketly.ng address. Supply your genuine administrator email.'
+    );
+  }
+  if (newEmail === currentEmail) {
+    throw new Error('NEW_ADMIN_EMAIL must differ from CURRENT_ADMIN_EMAIL.');
+  }
+
   const rawPassword = env.NEW_ADMIN_PASSWORD || '';
   if (!rawPassword) {
     throw new Error('NEW_ADMIN_PASSWORD environment variable is required.');
@@ -44,132 +61,127 @@ function validateResetAdminEnv(env = process.env) {
     );
   }
 
-  const rawEmail = (env.NEW_ADMIN_EMAIL || env.ADMIN_EMAIL || '').trim().toLowerCase();
-  let email = null;
-  if (rawEmail) {
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail)) {
-      throw new Error('ADMIN_EMAIL / NEW_ADMIN_EMAIL must be a valid email address.');
-    }
-    if (rawEmail === COMPROMISED_SEEDED_EMAIL) {
-      throw new Error(
-        'Refusing to keep compromised admin@marketly.ng address as administrator. Provide your genuine ADMIN_EMAIL / NEW_ADMIN_EMAIL.'
-      );
-    }
-    email = rawEmail;
-  }
+  const fullName = (env.NEW_ADMIN_NAME || '').trim() || 'Marketly Administrator';
+  const state = (env.NEW_ADMIN_STATE || '').trim() || 'Lagos';
+  const city = (env.NEW_ADMIN_CITY || '').trim() || 'Victoria Island';
+  const area = (env.NEW_ADMIN_AREA || '').trim() || city;
 
   return {
-    email,
+    currentEmail,
+    newEmail,
     password: rawPassword,
-    fullName: (env.ADMIN_NAME || '').trim() || 'Marketly Administrator',
-    state: (env.ADMIN_STATE || '').trim() || 'Lagos',
-    city: (env.ADMIN_CITY || '').trim() || 'Victoria Island',
+    fullName,
+    state,
+    city,
+    area,
   };
 }
 
 function resetAdminInLocalStore(db, input) {
   const now = new Date().toISOString();
-  let seededAdminRevokedCount = 0;
 
+  // 1. Locate existing administrator by CURRENT_ADMIN_EMAIL
+  const target = db.profiles.find(
+    (p) => String(p.email || '').toLowerCase() === input.currentEmail
+  );
+  if (!target) {
+    throw new Error(`No account found for CURRENT_ADMIN_EMAIL (${input.currentEmail}).`);
+  }
+
+  // 2. Validate that target is an administrator
+  if (!(Boolean(target.isAdmin) || target.role === 'ADMIN')) {
+    throw new Error(
+      `Account ${input.currentEmail} does not hold the ADMIN role; refusing recovery.`
+    );
+  }
+
+  // 3. Ensure NEW_ADMIN_EMAIL is not already registered on another profile
+  const duplicate = db.profiles.find(
+    (p) => p.id !== target.id && String(p.email || '').toLowerCase() === input.newEmail
+  );
+  if (duplicate) {
+    throw new Error(`NEW_ADMIN_EMAIL (${input.newEmail}) is already registered.`);
+  }
+
+  // 4 & 5. Update email, hashed password, and replace demonstration profile details
+  const previousEmail = target.email;
+  target.fullName = input.fullName;
+  target.email = input.newEmail;
+  target.passwordHash = hashScryptPassword(input.password);
+  target.phoneE164 = null;
+  target.phonePublic = false;
+  target.accountType = 'individual';
+  target.businessName = null;
+  target.businessSlug = null;
+  target.businessBio = null;
+  target.openingHours = null;
+  target.websiteUrl = null;
+  target.instagramHandle = null;
+  target.state = input.state;
+  target.city = input.city;
+  target.area = input.area;
+  target.avatarUrl = null;
+  target.phoneVerified = false;
+  target.emailVerified = true;
+  target.idVerified = true;
+  target.externalVerified = false;
+  target.externalVerifiedAt = null;
+  target.externalVerificationRef = null;
+  target.role = 'ADMIN';
+  target.isAdmin = true;
+  target.isSuspended = false;
+  target.suspensionReason = null;
+  target.lastActiveAt = now;
+
+  // 6. Invalidate all existing sessions across every account
   for (const profile of db.profiles) {
-    const isSeededCompromised =
-      profile.id === COMPROMISED_SEEDED_ID ||
-      String(profile.email || '').toLowerCase() === COMPROMISED_SEEDED_EMAIL;
-
-    if (isSeededCompromised) {
-      profile.isAdmin = false;
-      profile.role = 'USER';
-      profile.isSuspended = true;
-      profile.suspensionReason = 'Compromised seeded administrator access permanently revoked.';
-      profile.passwordHash = hashScryptPassword(crypto.randomBytes(32).toString('hex'));
-      seededAdminRevokedCount += 1;
-    }
-
     profile.tokenVersion = Number(profile.tokenVersion || 1) + 1;
   }
+  db.sessionEpoch = crypto.randomUUID();
+  db.adminBootstrapCompletedAt = now;
+  db.verificationChallenges = (db.verificationChallenges || []).filter(
+    (vc) => vc.userId !== target.id
+  );
 
-  let target = input.email
-    ? db.profiles.find((p) => String(p.email || '').toLowerCase() === input.email)
-    : null;
-
-  if (!target && !input.email) {
-    const remainingAdmins = db.profiles.filter(
-      (p) => (p.isAdmin || p.role === 'ADMIN') && !p.isSuspended
-    );
-    if (remainingAdmins.length === 1) {
-      target = remainingAdmins[0];
-    } else {
-      throw new Error(
-        'Provide ADMIN_EMAIL / NEW_ADMIN_EMAIL to replace admin@marketly.ng with your genuine administrator account.'
-      );
-    }
-  }
-
-  if (target) {
-    target.passwordHash = hashScryptPassword(input.password);
-    target.role = 'ADMIN';
-    target.isAdmin = true;
-    target.isSuspended = false;
-    target.suspensionReason = null;
-    target.emailVerified = true;
-    target.idVerified = true;
-    target.tokenVersion = Number(target.tokenVersion || 1) + 1;
-    target.lastActiveAt = now;
-  } else {
-    target = {
-      id: `admin-${crypto.randomUUID().slice(0, 8)}`,
-      fullName: input.fullName,
-      email: input.email,
-      phoneE164: null,
-      phonePublic: false,
-      accountType: 'individual',
-      businessName: null,
-      businessSlug: null,
-      businessBio: null,
-      openingHours: null,
-      websiteUrl: null,
-      instagramHandle: null,
-      state: input.state,
-      city: input.city,
-      area: input.city,
-      avatarUrl: null,
-      phoneVerified: false,
-      emailVerified: true,
-      idVerified: true,
-      externalVerified: false,
-      externalVerifiedAt: null,
-      externalVerificationRef: null,
-      role: 'ADMIN',
-      isAdmin: true,
-      isSuspended: false,
-      suspensionReason: null,
-      lastActiveAt: now,
-      createdAt: now,
-      passwordHash: hashScryptPassword(input.password),
-      tokenVersion: 1,
-    };
-    db.profiles.push(target);
-  }
-
-  const newEpoch = crypto.randomUUID();
-  db.sessionEpoch = newEpoch;
-  db.adminBootstrapCompletedAt = db.adminBootstrapCompletedAt || now;
+  // 7. Record security audit event
+  const auditId = `audit-${crypto.randomUUID().slice(0, 12)}`;
+  db.moderationAuditLogs = db.moderationAuditLogs || [];
+  db.moderationAuditLogs.unshift({
+    id: auditId,
+    actorId: target.id,
+    action: 'security_admin_recovery',
+    targetListingId: null,
+    targetUserId: target.id,
+    reportId: null,
+    reason:
+      'Production administrator recovery: replaced compromised account details, rotated password, and invalidated all sessions.',
+    metadata: {
+      previousEmail,
+      newEmail: input.newEmail,
+      sessionEpochRotated: true,
+    },
+    createdAt: now,
+  });
 
   return {
     adminId: target.id,
-    adminEmail: target.email,
+    previousEmail,
+    newEmail: target.email,
     role: 'ADMIN',
-    seededAdminRevokedCount,
-    sessionEpochRotated: true,
+    sessionsInvalidated: true,
+    auditLogId: auditId,
   };
 }
 
 async function resetAdminInPostgres(
   pool,
   input,
-  migrationPath = path.join(process.cwd(), 'migrations', 'postgres', '001_initial.sql')
+  options = {}
 ) {
+  const migrationPath =
+    options.migrationPath || path.join(process.cwd(), 'migrations', 'postgres', '001_initial.sql');
   const client = await pool.connect();
+
   try {
     if (fs.existsSync(migrationPath)) {
       const sql = fs.readFileSync(migrationPath, 'utf8');
@@ -177,116 +189,159 @@ async function resetAdminInPostgres(
     }
 
     await client.query('BEGIN');
-    await client.query('select pg_advisory_xact_lock($1)', [LOCK_ID]);
+    await client.query('select pg_advisory_xact_lock($1::bigint)', [LOCK_ID]);
 
-    const scrambledHash = hashScryptPassword(crypto.randomBytes(32).toString('hex'));
-    const revokeRes = await client.query(
-      `update public.profiles
-       set is_admin = false,
-           role = 'USER',
-           is_suspended = true,
-           suspension_reason = 'Compromised seeded administrator access permanently revoked.',
-           password_hash = $1,
-           token_version = coalesce(token_version, 1) + 1,
-           updated_at = now()
-       where id = $2 or lower(email) = $3`,
-      [scrambledHash, COMPROMISED_SEEDED_ID, COMPROMISED_SEEDED_EMAIL]
+    // 1. Locate existing administrator by CURRENT_ADMIN_EMAIL
+    const locateRes = await client.query(
+      `select id, email, role, is_admin
+       from public.profiles
+       where lower(email) = lower($1::text)
+       limit 1
+       for update`,
+      [input.currentEmail]
     );
+    if (!locateRes.rowCount || locateRes.rowCount === 0) {
+      throw new Error(`No account found for CURRENT_ADMIN_EMAIL (${input.currentEmail}).`);
+    }
+    const target = locateRes.rows[0];
+    const targetId = String(target.id);
+    const previousEmail = String(target.email);
 
-    const newPasswordHash = hashScryptPassword(input.password);
-    const now = new Date().toISOString();
-    let adminId;
-    let adminEmail = input.email;
-
-    if (adminEmail) {
-      const existing = await client.query(
-        'select id, email from public.profiles where lower(email) = lower($1) limit 1',
-        [adminEmail]
-      );
-      if (existing.rowCount && existing.rowCount > 0) {
-        adminId = existing.rows[0].id;
-        adminEmail = existing.rows[0].email;
-        await client.query(
-          `update public.profiles
-           set password_hash = $1,
-               role = 'ADMIN',
-               is_admin = true,
-               is_suspended = false,
-               suspension_reason = null,
-               email_verified = true,
-               id_verified = true,
-               token_version = coalesce(token_version, 1) + 1,
-               updated_at = $2
-           where id = $3`,
-          [newPasswordHash, now, adminId]
-        );
-      } else {
-        adminId = `admin-${crypto.randomUUID().slice(0, 8)}`;
-        await client.query(
-          `insert into public.profiles (
-            id, full_name, email, password_hash, phone_e164, phone_public, account_type,
-            state, city, area, phone_verified, email_verified, id_verified, external_verified,
-            role, is_admin, is_suspended, token_version, last_active_at, created_at, updated_at
-          ) values (
-            $1, $2, $3, $4, null, false, 'individual',
-            $5, $6, $6, false, true, true, false,
-            'ADMIN', true, false, 1, $7, $7, $7
-          )`,
-          [adminId, input.fullName, adminEmail, newPasswordHash, input.state, input.city, now]
-        );
-      }
-    } else {
-      const activeAdmins = await client.query(
-        `select id, email from public.profiles
-         where (is_admin = true or role = 'ADMIN')
-           and is_suspended = false
-           and id <> $1
-           and lower(email) <> $2`,
-        [COMPROMISED_SEEDED_ID, COMPROMISED_SEEDED_EMAIL]
-      );
-      if (activeAdmins.rowCount !== 1) {
-        throw new Error(
-          'Provide ADMIN_EMAIL / NEW_ADMIN_EMAIL to replace admin@marketly.ng with your genuine administrator account.'
-        );
-      }
-      adminId = activeAdmins.rows[0].id;
-      adminEmail = activeAdmins.rows[0].email;
-      await client.query(
-        `update public.profiles
-         set password_hash = $1,
-             token_version = coalesce(token_version, 1) + 1,
-             updated_at = $2
-         where id = $3`,
-        [newPasswordHash, now, adminId]
+    // 2. Validate that the located target is an administrator
+    const isAdminAccount = Boolean(target.is_admin) || target.role === 'ADMIN';
+    if (!isAdminAccount) {
+      throw new Error(
+        `Account ${previousEmail} is not an administrator; aborting recovery without modifications.`
       );
     }
 
-    // Rotate global session epoch & bump every profile token_version so all existing sessions fail validation immediately
+    // 3. Verify that NEW_ADMIN_EMAIL is not already registered on any other profile
+    const duplicateRes = await client.query(
+      `select id
+       from public.profiles
+       where lower(email) = lower($1::text)
+         and id <> $2::text
+       limit 1`,
+      [input.newEmail, targetId]
+    );
+    if (duplicateRes.rowCount && duplicateRes.rowCount > 0) {
+      throw new Error(`NEW_ADMIN_EMAIL (${input.newEmail}) is already registered.`);
+    }
+
+    // 4 & 5. Update admin email, new scrypt password hash, and replace demonstration profile details
+    const newPasswordHash = hashScryptPassword(input.password);
+    const now = new Date().toISOString();
+
+    await client.query(
+      `update public.profiles
+       set full_name = $1::text,
+           email = $2::text,
+           password_hash = $3::text,
+           phone_e164 = null,
+           phone_public = false,
+           account_type = 'individual',
+           business_name = null,
+           business_slug = null,
+           business_bio = null,
+           opening_hours = null,
+           website_url = null,
+           instagram_handle = null,
+           state = $4::text,
+           city = $5::text,
+           area = $6::text,
+           avatar_url = null,
+           phone_verified = false,
+           email_verified = true,
+           id_verified = true,
+           external_verified = false,
+           external_verified_at = null,
+           external_verification_ref = null,
+           role = 'ADMIN',
+           is_admin = true,
+           is_suspended = false,
+           suspension_reason = null,
+           last_active_at = $7::timestamptz,
+           updated_at = $8::timestamptz
+       where id = $9::text`,
+      [
+        input.fullName,
+        input.newEmail,
+        newPasswordHash,
+        input.state,
+        input.city,
+        input.area,
+        now,
+        now,
+        targetId,
+      ]
+    );
+
+    // 6. Invalidate all existing sessions across all profiles and rotate global session_epoch
     const newSessionEpoch = crypto.randomUUID();
     await client.query(
       'update public.profiles set token_version = coalesce(token_version, 1) + 1'
     );
     await client.query(
       `insert into public.system_settings (key, value, updated_at)
-       values ('session_epoch', $1, $2)
-       on conflict (key) do update set value = excluded.value, updated_at = excluded.updated_at`,
-      [newSessionEpoch, now]
+       values ($1::text, $2::text, $3::timestamptz)
+       on conflict (key) do update
+         set value = excluded.value,
+             updated_at = excluded.updated_at`,
+      ['session_epoch', newSessionEpoch, now]
     );
     await client.query(
       `insert into public.system_settings (key, value, updated_at)
-       values ('admin_bootstrap_completed_at', $1, $1)
-       on conflict (key) do nothing`,
-      [now]
+       values ($1::text, $2::text, $3::timestamptz)
+       on conflict (key) do update
+         set value = excluded.value,
+             updated_at = excluded.updated_at`,
+      ['admin_bootstrap_completed_at', now, now]
     );
+    await client.query(
+      'delete from public.verification_challenges where user_id = $1::text',
+      [targetId]
+    );
+
+    // 7. Record security audit event inside the same transaction
+    const auditId = `audit-${crypto.randomUUID().slice(0, 12)}`;
+    const auditMetadata = JSON.stringify({
+      previousEmail,
+      newEmail: input.newEmail,
+      sessionEpochRotated: true,
+      recoveryMode: 'cli',
+    });
+
+    await client.query(
+      `insert into public.moderation_audit_logs (
+        id, actor_id, action, target_listing_id, target_user_id, report_id, reason, metadata, created_at
+      ) values (
+        $1::text, $2::text, $3::text, null, $4::text, null, $5::text, $6::jsonb, $7::timestamptz
+      )`,
+      [
+        auditId,
+        targetId,
+        'security_admin_recovery',
+        targetId,
+        'Production administrator recovery: replaced compromised account details, rotated password, and invalidated all sessions.',
+        auditMetadata,
+        now,
+      ]
+    );
+
+    // Optional hook strictly for verifying atomic transaction rollback on failure during tests
+    if (typeof options.beforeCommit === 'function') {
+      await options.beforeCommit(client);
+    }
 
     await client.query('COMMIT');
 
     return {
-      adminId,
-      adminEmail,
+      adminId: targetId,
+      previousEmail,
+      newEmail: input.newEmail,
       role: 'ADMIN',
-      seededAdminRevokedCount: revokeRes.rowCount || 0,
-      sessionEpochRotated: true,
+      sessionsInvalidated: true,
+      auditLogId: auditId,
     };
   } catch (err) {
     await client.query('ROLLBACK').catch(() => {});
@@ -311,13 +366,13 @@ async function main() {
     try {
       const result = await resetAdminInPostgres(pool, input);
       console.log(
-        `Administrator credentials rotated for ${result.adminEmail} (id: ${result.adminId}, role: ${result.role}).`
+        `Administrator recovered: ${result.previousEmail} -> ${result.newEmail} (id: ${result.adminId}, role: ${result.role}).`
       );
       console.log(
-        `Compromised seeded admin rows revoked: ${result.seededAdminRevokedCount}. All existing sessions invalidated.`
+        `All existing sessions invalidated cleanly. Security audit event recorded (auditId: ${result.auditLogId}).`
       );
       console.log(
-        'Important: Rotate MARKETLY_SESSION_SECRET and MARKETLY_VERIFICATION_WEBHOOK_SECRET if previously exposed, and unset NEW_ADMIN_PASSWORD.'
+        'Next: Unset NEW_ADMIN_PASSWORD and rotate MARKETLY_SESSION_SECRET if previously exposed.'
       );
     } finally {
       await pool.end();
@@ -327,7 +382,7 @@ async function main() {
 
   if (process.env.MARKETLY_ALLOW_LOCAL_RESET !== 'true' || process.env.NODE_ENV === 'production') {
     console.error(
-      'DATABASE_URL is required to reset the production administrator password.'
+      'DATABASE_URL is required to recover the production administrator account.'
     );
     process.exit(1);
   }
@@ -343,14 +398,14 @@ async function main() {
   fs.writeFileSync(tmp, JSON.stringify(db, null, 2), 'utf8');
   fs.renameSync(tmp, dbFile);
   console.log(
-    `Local admin rotated for ${result.adminEmail} (seeded revoked: ${result.seededAdminRevokedCount}, sessions invalidated).`
+    `Local admin recovered: ${result.previousEmail} -> ${result.newEmail} (auditId: ${result.auditLogId}).`
   );
 }
 
 if (require.main === module) {
   main().catch((err) => {
-    const message = err instanceof Error ? err.message : 'Admin password reset failed.';
-    console.error(`Reset failed: ${message}`);
+    const message = err instanceof Error ? err.message : 'Admin recovery failed.';
+    console.error(`Recovery failed (transaction rolled back): ${message}`);
     process.exit(1);
   });
 }

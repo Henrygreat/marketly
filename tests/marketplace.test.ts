@@ -664,21 +664,27 @@ describe('Marketplace Permissions, Offers, Alerts & Moderation', () => {
 
     const newAdminSecret = `OwnerAdmin-${crypto.randomBytes(12).toString('hex')}!9`;
     const parsedReset = validateResetAdminEnv({
-      ADMIN_EMAIL: 'founder@marketly.ng',
+      CURRENT_ADMIN_EMAIL: 'admin@marketly.ng',
+      NEW_ADMIN_EMAIL: 'founder@marketly.ng',
       NEW_ADMIN_PASSWORD: newAdminSecret,
+      NEW_ADMIN_NAME: 'Founder Admin',
     });
     const resetResult = resetAdminInLocalStore(db, parsedReset);
     fs.writeFileSync(DB_FILE, JSON.stringify(db, null, 2), 'utf8');
 
-    expect(resetResult.seededAdminRevokedCount).toBe(1);
-    expect(resetResult.adminEmail).toBe('founder@marketly.ng');
-    expect(resetResult.sessionEpochRotated).toBe(true);
+    expect(resetResult.previousEmail).toBe('admin@marketly.ng');
+    expect(resetResult.newEmail).toBe('founder@marketly.ng');
+    expect(resetResult.sessionsInvalidated).toBe(true);
+    expect(resetResult.auditLogId).toBeTruthy();
 
-    // Seeded admin is stripped of admin privileges and suspended
-    const revokedProfile = db.profiles.find((p) => p.id === 'user-kemi-admin');
-    expect(revokedProfile?.isAdmin).toBe(false);
-    expect(revokedProfile?.role).toBe('USER');
-    expect(revokedProfile?.isSuspended).toBe(true);
+    // Admin email replaced and demo details wiped on the existing admin profile
+    expect(db.profiles.some((p) => p.email === 'admin@marketly.ng')).toBe(false);
+    const updatedProfile = db.profiles.find((p) => p.id === 'user-kemi-admin');
+    expect(updatedProfile?.email).toBe('founder@marketly.ng');
+    expect(updatedProfile?.fullName).toBe('Founder Admin');
+    expect(updatedProfile?.isAdmin).toBe(true);
+    expect(updatedProfile?.role).toBe('ADMIN');
+    expect(db.moderationAuditLogs[0]?.action).toBe('security_admin_recovery');
 
     // Prior session tokens issued before reset are immediately invalidated
     expect(

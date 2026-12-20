@@ -307,7 +307,8 @@ export interface ModerationAuditLog {
     | 'unpromote_listing'
     | 'external_verify'
     | 'external_revoke'
-    | 'resolve_appeal';
+    | 'resolve_appeal'
+    | 'security_admin_recovery';
   targetListingId: string | null;
   targetUserId: string | null;
   reportId: string | null;

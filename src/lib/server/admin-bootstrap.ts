@@ -172,10 +172,10 @@ export async function bootstrapAdminPostgres(
     }
 
     await client.query('BEGIN');
-    await client.query('select pg_advisory_xact_lock($1)', [BOOTSTRAP_LOCK_ID]);
+    await client.query('select pg_advisory_xact_lock($1::bigint)', [BOOTSTRAP_LOCK_ID]);
 
     const lockRes = await client.query<{ value: string }>(
-      'select value from public.system_settings where key = $1 limit 1',
+      'select value from public.system_settings where key = $1::text limit 1',
       [ADMIN_BOOTSTRAP_SETTING_KEY]
     );
     if (lockRes.rowCount && lockRes.rowCount > 0) {
@@ -196,7 +196,7 @@ export async function bootstrapAdminPostgres(
     }
 
     const emailDupRes = await client.query<{ id: string }>(
-      'select id from public.profiles where lower(email) = lower($1) limit 1',
+      'select id from public.profiles where lower(email) = lower($1::text) limit 1',
       [input.email]
     );
     if (emailDupRes.rowCount && emailDupRes.rowCount > 0) {
@@ -214,20 +214,31 @@ export async function bootstrapAdminPostgres(
       `insert into public.profiles (
         id, full_name, email, password_hash, phone_e164, phone_public, account_type,
         state, city, area, phone_verified, email_verified, id_verified, external_verified,
-        role, is_admin, is_suspended, last_active_at, created_at, updated_at
+        role, is_admin, is_suspended, token_version, last_active_at, created_at, updated_at
       ) values (
-        $1, $2, $3, $4, null, false, 'individual',
-        $5, $6, $6, false, true, true, false,
-        'ADMIN', true, false, $7, $7, $7
+        $1::text, $2::text, $3::text, $4::text, null, false, 'individual',
+        $5::text, $6::text, $7::text, false, true, true, false,
+        'ADMIN', true, false, 1, $8::timestamptz, $9::timestamptz, $10::timestamptz
       )`,
-      [id, input.fullName, input.email, passwordHash, input.state, input.city, now]
+      [
+        id,
+        input.fullName,
+        input.email,
+        passwordHash,
+        input.state,
+        input.city,
+        input.city,
+        now,
+        now,
+        now,
+      ]
     );
 
     await client.query(
       `insert into public.system_settings (key, value, updated_at)
-       values ($1, $2, $2)
+       values ($1::text, $2::text, $3::timestamptz)
        on conflict (key) do nothing`,
-      [ADMIN_BOOTSTRAP_SETTING_KEY, now]
+      [ADMIN_BOOTSTRAP_SETTING_KEY, now, now]
     );
 
     await client.query('COMMIT');
