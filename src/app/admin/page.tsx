@@ -26,6 +26,7 @@ import type {
   VerificationBadgeType,
 } from '@/lib/types';
 import { useAuth } from '@/components/AuthProvider';
+import { AdminDomainOperations } from '@/components/AdminDomainOperations';
 
 type AdminTabId =
   | 'overview'
@@ -780,14 +781,11 @@ export default function AdminModerationPage() {
         activeTab === 'abroad' ||
         activeTab === 'payments' ||
         activeTab === 'disputes') && (
-        <section className="rounded-3xl border border-surface-border bg-white p-6 shadow-card">
-          <h2 className="font-display text-lg font-bold capitalize text-ink">
-            {activeTab === 'abroad' ? 'Marketly Abroad Operations' : `${activeTab} Operations`}
-          </h2>
-          <p className="mt-1 text-sm text-ink-muted">
-            Permission scope verified ({getRoleLabel(actorRole)}). Live queues and approval workflows for this module populate as each expansion module is activated.
-          </p>
-        </section>
+        <AdminDomainOperations
+          tab={activeTab}
+          permissions={permissions}
+          reasonNote={reasonNote}
+        />
       )}
 
       {/* Audit Trail */}

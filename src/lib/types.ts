@@ -545,3 +545,179 @@ export interface ModerationAuditLog {
   metadata: Record<string, string | number | boolean | null>;
   createdAt: string;
 }
+
+// ---- PHASE 3: MARKETLY LOGISTICS ----
+
+export interface LogisticsPartner {
+  id: string;
+  ownerUserId: string;
+  companyName: string;
+  slug: string;
+  cacNumber: string;
+  taxId: string;
+  registeredAddress: string;
+  representativeName: string;
+  licences: string[];
+  insurancePolicy: string;
+  bankName: string;
+  bankAccountMasked: string;
+  vehicleTypes: string[];
+  serviceCapabilities: string[];
+  customsCapable: boolean;
+  workingHours: string;
+  maxWeightKg: number;
+  parcelLimits: string;
+  pricingModel: string;
+  lossDamagePolicy: string;
+  status: 'PENDING' | 'APPROVED' | 'REJECTED' | 'SUSPENDED';
+  approvedBy: string | null;
+  approvedAt: string | null;
+  rejectionReason: string | null;
+  completedDeliveriesCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface LogisticsPartnerMember {
+  id: string;
+  partnerId: string;
+  userId: string;
+  memberName?: string;
+  memberEmail?: string;
+  memberRole: 'OWNER' | 'MANAGER' | 'DISPATCHER' | 'RIDER';
+  isActive: boolean;
+  createdAt: string;
+}
+
+export interface LogisticsCoverage {
+  id: string;
+  partnerId: string;
+  originState: string;
+  originCity: string;
+  destinationState: string;
+  destinationCity: string;
+  routeType: string;
+  estimatedHours: number;
+  isActive: boolean;
+}
+
+export interface DeliveryRequest {
+  id: string;
+  customerId: string;
+  referenceType: 'LISTING' | 'JOB_POST' | 'ABROAD_REQUEST' | 'STANDALONE';
+  referenceId: string | null;
+  pickupState: string;
+  pickupCity: string;
+  pickupArea: string;
+  exactPickupAddress: string | null;
+  destinationState: string;
+  destinationCity: string;
+  destinationArea: string;
+  exactDestinationAddress: string | null;
+  parcelCategory: string;
+  weightKg: number;
+  dimensionsCm: string;
+  declaredValueNgn: number;
+  isFragileOrHighValue: boolean;
+  preferredCollectionDate: string | null;
+  urgency: 'same_day' | 'scheduled' | 'standard' | 'express';
+  insuranceRequired: boolean;
+  photos: string[];
+  specialInstructions: string;
+  status: 'QUOTE_REQUESTED' | 'QUOTE_ACCEPTED' | 'CANCELLED';
+  appointedPartnerId: string | null;
+  acceptedQuoteId: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface LogisticsQuote {
+  id: string;
+  requestId: string;
+  partnerId: string;
+  partnerName?: string;
+  submittedByUserId: string;
+  baseChargeNgn: number;
+  distanceChargeNgn: number;
+  weightChargeNgn: number;
+  handlingFeeNgn: number;
+  insuranceFeeNgn: number;
+  customsEstimateNgn: number;
+  totalCostNgn: number;
+  dutiesMode: 'INCLUDED' | 'PAYABLE_ON_ARRIVAL' | 'NOT_APPLICABLE';
+  expectedCollection: string;
+  estimatedDelivery: string;
+  note: string;
+  status: 'PENDING' | 'ACCEPTED' | 'DECLINED' | 'WITHDRAWN';
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface Shipment {
+  id: string;
+  requestId: string;
+  quoteId: string;
+  customerId: string;
+  partnerId: string;
+  partnerName?: string;
+  trackingCode: string;
+  status:
+    | 'QUOTE_REQUESTED'
+    | 'QUOTE_ACCEPTED'
+    | 'AWAITING_COLLECTION'
+    | 'COLLECTED'
+    | 'EXPORT_PROCESSING'
+    | 'IN_TRANSIT'
+    | 'ARRIVED_IN_NIGERIA'
+    | 'CUSTOMS_CLEARANCE'
+    | 'OUT_FOR_DELIVERY'
+    | 'DELIVERED'
+    | 'DISPUTED'
+    | 'RETURNED'
+    | 'LOST_OR_DAMAGED';
+  collectionOtpPreview?: string | null;
+  deliveryOtpPreview?: string | null;
+  collectionPhotos: string[];
+  deliveryPhotos: string[];
+  packageConditionNotes: string;
+  recipientConfirmed: boolean;
+  podNote: string;
+  deliveredAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ShipmentEvent {
+  id: string;
+  shipmentId: string;
+  actorId: string | null;
+  status: string;
+  custodyLocation: string;
+  conditionNote: string;
+  note: string;
+  createdAt: string;
+}
+
+export interface ShipmentDispute {
+  id: string;
+  shipmentId: string;
+  raisedBy: string;
+  reason: string;
+  claimAmountNgn: number;
+  details: string;
+  status: 'OPEN' | 'UNDER_REVIEW' | 'RESOLVED' | 'REJECTED';
+  resolutionNote: string | null;
+  resolvedBy: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface LogisticsReview {
+  id: string;
+  shipmentId: string;
+  partnerId: string;
+  reviewerId: string;
+  rating: number;
+  comment: string;
+  createdAt: string;
+}
