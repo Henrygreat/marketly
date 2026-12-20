@@ -44,7 +44,7 @@ import { hashCode, hashPassword, verifyPassword } from './password';
 import { assertProductionSecurityConfig } from './production-guard';
 import { AppError } from './errors';
 import { listingMatchesSavedSearch, matchesAttributeFilters } from './matching';
-import { deliverVerificationCode } from './notifications';
+import { deliverPasswordResetCode, deliverVerificationCode } from './notifications';
 import { RATE_LIMIT_RULES, RateLimitError, type RateLimitRule } from './rate-limit';
 import { createInitialSeedDatabase } from './seed-data';
 import type { SearchListingsParams } from './store';
@@ -909,6 +909,112 @@ export const postgresStore = {
     return profile;
   },
 
+  async requestPasswordReset(emailOrPhone: string): Promise<{
+    deliveredExternally: boolean;
+    provider: string;
+    devHintCode?: string;
+  }> {
+    const pool = await ensurePostgresReady();
+    const raw = emailOrPhone.trim();
+    const normalizedPhone = normalizeNigerianPhone(raw);
+    const { rows } = await pool.query(
+      `select * from public.profiles
+       where lower(email) = lower($1::text)
+          or ($2::text is not null and phone_e164 = $3::text)
+       limit 1`,
+      [raw, normalizedPhone, normalizedPhone]
+    );
+    const row = rows[0];
+    if (!row) {
+      return { deliveredExternally: false, provider: 'silent' };
+    }
+    const profile = mapProfile(row);
+    if (profile.isSuspended || normalizeRole(profile.role) !== 'USER') {
+      return { deliveredExternally: false, provider: 'silent' };
+    }
+
+    await enforcePgRateLimit(pool, profile.id, 'password_reset');
+
+    const code = crypto.randomInt(100000, 1000000).toString();
+    const now = new Date().toISOString();
+    const expiresAt = new Date(Date.now() + 15 * 60_000).toISOString();
+
+    await pool.query(
+      'update public.password_reset_tokens set used_at = $1::timestamptz where user_id = $2::text and used_at is null',
+      [now, profile.id]
+    );
+    await pool.query(
+      `insert into public.password_reset_tokens (id, user_id, token_hash, expires_at, created_at)
+       values ($1::text, $2::text, $3::text, $4::timestamptz, $5::timestamptz)`,
+      [`rst-${crypto.randomUUID().slice(0, 8)}`, profile.id, hashCode(code), expiresAt, now]
+    );
+
+    const usePhone = Boolean(normalizedPhone && profile.phoneE164 === normalizedPhone);
+    return deliverPasswordResetCode({
+      channel: usePhone ? 'phone' : 'email',
+      target: usePhone && profile.phoneE164 ? profile.phoneE164 : profile.email,
+      code,
+      fullName: profile.fullName,
+    });
+  },
+
+  async confirmPasswordReset(
+    emailOrPhone: string,
+    code: string,
+    newPassword: string
+  ): Promise<void> {
+    const pool = await ensurePostgresReady();
+    if (newPassword.length < 8) {
+      throw new AppError('New password must be at least 8 characters long.', 400);
+    }
+    const raw = emailOrPhone.trim();
+    const normalizedPhone = normalizeNigerianPhone(raw);
+    const { rows } = await pool.query(
+      `select * from public.profiles
+       where lower(email) = lower($1::text)
+          or ($2::text is not null and phone_e164 = $3::text)
+       limit 1`,
+      [raw, normalizedPhone, normalizedPhone]
+    );
+    if (!rows[0]) {
+      throw new AppError('Invalid or expired password reset code.', 400);
+    }
+    const profile = mapProfile(rows[0]);
+    if (profile.isSuspended || normalizeRole(profile.role) !== 'USER') {
+      throw new AppError('Invalid or expired password reset code.', 400);
+    }
+
+    const tokenRes = await pool.query<{ id: string }>(
+      `select id from public.password_reset_tokens
+       where user_id = $1::text
+         and token_hash = $2::text
+         and used_at is null
+         and expires_at > now()
+       order by created_at desc
+       limit 1`,
+      [profile.id, hashCode(code.trim())]
+    );
+    const tokenRow = tokenRes.rows[0];
+    if (!tokenRow) {
+      throw new AppError('Invalid or expired password reset code.', 400);
+    }
+
+    const now = new Date().toISOString();
+    await pool.query(
+      'update public.password_reset_tokens set used_at = $1::timestamptz where id = $2::text',
+      [now, tokenRow.id]
+    );
+    await pool.query(
+      `update public.profiles
+       set password_hash = $1::text,
+           token_version = coalesce(token_version, 1) + 1,
+           last_active_at = $2::timestamptz,
+           updated_at = $3::timestamptz
+       where id = $4::text`,
+      [hashPassword(newPassword), now, now, profile.id]
+    );
+  },
+
   async reauthenticateUser(
     userId: string | null,
     password: string
@@ -1506,6 +1612,51 @@ export const postgresStore = {
     return created;
   },
 
+  async setListingPromotion(
+    userId: string | null,
+    listingId: string,
+    input: { isPromoted: boolean; durationDays?: number; reason?: string }
+  ): Promise<Listing> {
+    const pool = await ensurePostgresReady();
+    const actor = await requirePermissionUser(pool, userId, 'promotions.manage');
+    const days = Math.min(Math.max(input.durationDays ?? 7, 1), 90);
+    const now = new Date().toISOString();
+    const promotedUntil = input.isPromoted
+      ? new Date(Date.now() + days * 86_400_000).toISOString()
+      : null;
+
+    const res = await pool.query(
+      `update public.listings
+       set is_promoted = $1::boolean,
+           promoted_until = $2::timestamptz,
+           updated_at = $3::timestamptz
+       where id = $4::text
+       returning *`,
+      [input.isPromoted, promotedUntil, now, listingId]
+    );
+    if (!res.rows[0]) throw new AppError('Listing not found.', 404);
+    const updated = mapListing(res.rows[0]);
+
+    await pool.query(
+      `insert into public.moderation_audit_logs (
+        id, actor_id, action, target_listing_id, target_user_id, reason, metadata, created_at
+      ) values ($1::text, $2::text, $3::text, $4::text, $5::text, $6::text, $7::jsonb, $8::timestamptz)`,
+      [
+        `aud-${crypto.randomUUID().slice(0, 8)}`,
+        actor.id,
+        input.isPromoted ? 'promote_listing' : 'unpromote_listing',
+        updated.id,
+        updated.sellerId,
+        input.reason?.trim() ||
+          (input.isPromoted ? `Promoted for ${days} days` : 'Sponsored placement removed'),
+        JSON.stringify({ actorRole: actor.role, durationDays: days }),
+        now,
+      ]
+    );
+
+    return updated;
+  },
+
   async updateListing(
     userId: string | null,
     listingId: string,
@@ -1525,11 +1676,12 @@ export const postgresStore = {
       status: ListingStatus;
       renew: boolean;
       isPromoted: boolean;
+      promotedUntil: string | null;
     }>
   ): Promise<Listing> {
     const pool = await ensurePostgresReady();
     const user = await requireActiveUser(pool, userId);
-    const { rows: found } = await pool.query('select * from public.listings where id = $1', [
+    const { rows: found } = await pool.query('select * from public.listings where id = $1::text', [
       listingId,
     ]);
     if (!found[0]) throw new AppError('Listing not found.', 404);
@@ -1547,7 +1699,13 @@ export const postgresStore = {
     if (updates.status === 'removed' && !canModerate) {
       throw new AppError('Only moderators can mark a listing as removed.', 403);
     }
-    if (updates.isPromoted !== undefined && !canPromote) {
+
+    const wantsPromotedChange =
+      updates.isPromoted !== undefined && updates.isPromoted !== current.isPromoted;
+    const wantsPromotedUntilChange =
+      updates.promotedUntil !== undefined && updates.promotedUntil !== current.promotedUntil;
+
+    if ((wantsPromotedChange || wantsPromotedUntilChange) && !canPromote) {
       throw new AppError('Sponsored placements require promotion management permission.', 403);
     }
 
@@ -1586,12 +1744,17 @@ export const postgresStore = {
     const becameActive = current.status !== 'active' && nextStatus === 'active';
     const nextRenewedAt =
       updates.renew || becameActive ? new Date().toISOString() : current.renewedAt;
-    const nextPromoted = updates.isPromoted ?? current.isPromoted;
+    const nextPromoted =
+      wantsPromotedChange || wantsPromotedUntilChange
+        ? (updates.isPromoted ?? current.isPromoted)
+        : current.isPromoted;
     const nextPromotedUntil =
-      updates.isPromoted !== undefined
-        ? updates.isPromoted
-          ? new Date(Date.now() + 7 * 86_400_000).toISOString()
-          : null
+      wantsPromotedChange || wantsPromotedUntilChange
+        ? updates.promotedUntil !== undefined
+          ? updates.promotedUntil
+          : nextPromoted
+            ? new Date(Date.now() + 7 * 86_400_000).toISOString()
+            : null
         : current.promotedUntil;
 
     const { rows } = await pool.query(

@@ -32,7 +32,6 @@ const updateListingSchema = z.object({
     .optional(),
   status: z.enum(['draft', 'active', 'reserved', 'sold']).optional(),
   renew: z.boolean().optional(),
-  isPromoted: z.boolean().optional(),
 });
 
 export async function GET(
@@ -41,7 +40,7 @@ export async function GET(
 ) {
   try {
     const store = getStore();
-    const viewerId = await getCurrentUserId();
+    const viewerId = await getCurrentUserId(req);
     const incrementView = new URL(req.url).searchParams.get('view') === '1';
     const listing = await store.getListingById(params.id, viewerId, incrementView);
     if (!listing) throw new AppError('Listing not found.', 404);
@@ -57,10 +56,23 @@ export async function PATCH(
   { params }: { params: { id: string } }
 ) {
   try {
-    const userId = await getCurrentUserId();
-    const body = await req.json();
-    const parsed = updateListingSchema.parse(body);
-    const listing = await getStore().updateListing(userId, params.id, parsed);
+    const userId = await getCurrentUserId(req);
+    const rawBody = (await req.json()) as Record<string, unknown>;
+    const parsed = updateListingSchema.parse(rawBody);
+
+    // Defensive check: ordinary sellers cannot submit changed promotion values via customer PATCH
+    const defensivePromotionCheck: { isPromoted?: boolean; promotedUntil?: string | null } = {};
+    if (typeof rawBody.isPromoted === 'boolean') {
+      defensivePromotionCheck.isPromoted = rawBody.isPromoted;
+    }
+    if (rawBody.promotedUntil === null || typeof rawBody.promotedUntil === 'string') {
+      defensivePromotionCheck.promotedUntil = rawBody.promotedUntil;
+    }
+
+    const listing = await getStore().updateListing(userId, params.id, {
+      ...parsed,
+      ...defensivePromotionCheck,
+    });
     return NextResponse.json({ listing });
   } catch (err) {
     return handleApiError(err);
@@ -68,11 +80,11 @@ export async function PATCH(
 }
 
 export async function DELETE(
-  _req: NextRequest,
+  req: NextRequest,
   { params }: { params: { id: string } }
 ) {
   try {
-    const userId = await getCurrentUserId();
+    const userId = await getCurrentUserId(req);
     await getStore().deleteDraftListing(userId, params.id);
     return NextResponse.json({ ok: true });
   } catch (err) {

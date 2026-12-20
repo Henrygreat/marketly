@@ -9,7 +9,11 @@ import {
   POST as adminDirectoryPost,
 } from '@/app/api/admin/administrators/route';
 import { PATCH as adminSettingsPatch } from '@/app/api/admin/settings/route';
+import { POST as forgotPasswordPost } from '@/app/api/auth/forgot-password/route';
 import { POST as reauthPost } from '@/app/api/auth/reauthenticate/route';
+import { POST as resetPasswordPost } from '@/app/api/auth/reset-password/route';
+import { PATCH as listingPatch } from '@/app/api/listings/[id]/route';
+import { POST as listingPromotePost } from '@/app/api/listings/[id]/promote/route';
 import { POST as externalVerifyPost } from '@/app/api/verification/external/route';
 import { getPermissionsForRole, ROLE_PERMISSIONS } from '@/lib/rbac';
 import { normalizeNigerianPhone, formatNigerianPhoneDisplay } from '@/lib/nigeria';
@@ -1100,6 +1104,213 @@ describe('Marketplace Permissions, Offers, Alerts & Moderation', () => {
         )
       ).status
     ).toBe(200);
+  });
+
+  it('allows ordinary sellers to edit listings and preserve promotion state while blocking promotion tampering and routing promotions through protected endpoint', async () => {
+    const modPass = `ModPass-${crypto.randomBytes(10).toString('hex')}!1`;
+    const db = createInitialSeedDatabase();
+    db.profiles.push({
+      ...db.profiles[0],
+      id: 'mod-promote-tester',
+      email: 'mod.promote@marketly.ng',
+      phoneE164: null,
+      businessName: null,
+      businessSlug: null,
+      role: 'MODERATOR',
+      passwordHash: crypto.createHash('sha256').update(modPass).digest('hex'),
+    });
+    fs.mkdirSync(path.dirname(DB_FILE), { recursive: true });
+    fs.writeFileSync(DB_FILE, JSON.stringify(db, null, 2), 'utf8');
+
+    const sellerCookie = `marketly_session=${signSessionToken('user-chinedu', localStore.issueSessionClaims('user-chinedu'))}`;
+    const modCookie = `marketly_session=${signSessionToken('mod-promote-tester', localStore.issueSessionClaims('mod-promote-tester'))}`;
+
+    // 1. Ordinary seller edits normal fields on non-promoted listing without sending isPromoted -> 200 OK
+    const editRes1 = await listingPatch(
+      new NextRequest('http://localhost:3007/api/listings/lst-macbook-pro-m2', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Cookie: sellerCookie },
+        body: JSON.stringify({ title: 'MacBook Pro 14 M2 Pro Updated', priceNgn: 1700000 }),
+      }),
+      { params: { id: 'lst-macbook-pro-m2' } }
+    );
+    expect(editRes1.status).toBe(200);
+    const body1 = await editRes1.json();
+    expect(body1.listing.title).toBe('MacBook Pro 14 M2 Pro Updated');
+    expect(body1.listing.isPromoted).toBe(false);
+
+    // 2. Ordinary seller edits an ALREADY promoted listing (lst-iphone-14-pro) without sending isPromoted -> preserves isPromoted & promotedUntil
+    const beforePromoted = localStore.getListingById('lst-iphone-14-pro', 'user-chinedu', false)!;
+    expect(beforePromoted.isPromoted).toBe(true);
+    const editPromotedRes = await listingPatch(
+      new NextRequest('http://localhost:3007/api/listings/lst-iphone-14-pro', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Cookie: sellerCookie },
+        body: JSON.stringify({ title: 'iPhone 14 Pro 256GB Clean Price Drop' }),
+      }),
+      { params: { id: 'lst-iphone-14-pro' } }
+    );
+    expect(editPromotedRes.status).toBe(200);
+    const body2 = await editPromotedRes.json();
+    expect(body2.listing.title).toBe('iPhone 14 Pro 256GB Clean Price Drop');
+    expect(body2.listing.isPromoted).toBe(true);
+    expect(body2.listing.promotedUntil).toBe(beforePromoted.promotedUntil);
+
+    // 3. Preserving exact existing promotion value in payload also succeeds, while attempting to change it returns 403
+    const preserveRes = await listingPatch(
+      new NextRequest('http://localhost:3007/api/listings/lst-iphone-14-pro', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Cookie: sellerCookie },
+        body: JSON.stringify({
+          title: 'iPhone 14 Pro Preserved',
+          isPromoted: true,
+          promotedUntil: beforePromoted.promotedUntil,
+        }),
+      }),
+      { params: { id: 'lst-iphone-14-pro' } }
+    );
+    expect(preserveRes.status).toBe(200);
+
+    const tamperRes = await listingPatch(
+      new NextRequest('http://localhost:3007/api/listings/lst-macbook-pro-m2', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Cookie: sellerCookie },
+        body: JSON.stringify({ title: 'Tamper Sponsor', isPromoted: true }),
+      }),
+      { params: { id: 'lst-macbook-pro-m2' } }
+    );
+    expect(tamperRes.status).toBe(403);
+
+    // 4. Dedicated /api/listings/[id]/promote endpoint rejects ordinary sellers (403) and allows MODERATOR (200)
+    const sellerPromoteTry = await listingPromotePost(
+      new NextRequest('http://localhost:3007/api/listings/lst-macbook-pro-m2/promote', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: sellerCookie },
+        body: JSON.stringify({ isPromoted: true, durationDays: 7 }),
+      }),
+      { params: { id: 'lst-macbook-pro-m2' } }
+    );
+    expect(sellerPromoteTry.status).toBe(403);
+
+    const modPromoteOk = await listingPromotePost(
+      new NextRequest('http://localhost:3007/api/listings/lst-macbook-pro-m2/promote', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: modCookie },
+        body: JSON.stringify({ isPromoted: true, durationDays: 14, reason: 'Billing verified' }),
+      }),
+      { params: { id: 'lst-macbook-pro-m2' } }
+    );
+    expect(modPromoteOk.status).toBe(200);
+    const bodyPromote = await modPromoteOk.json();
+    expect(bodyPromote.listing.isPromoted).toBe(true);
+    expect(bodyPromote.listing.promotedUntil).toBeTruthy();
+  });
+
+  it('supports secure self-service password reset for users, prevents enumeration/admin self-reset, invalidates prior sessions, and consumes one-time code', async () => {
+    const oldPass = `OldUser-${crypto.randomBytes(8).toString('hex')}`;
+    const newPass = `NewUser-${crypto.randomBytes(8).toString('hex')}`;
+    const user = localStore.registerUser({
+      fullName: 'Tolu ResetUser',
+      email: 'tolu.reset@example.ng',
+      phone: '+2348055566778',
+      password: oldPass,
+      state: 'Lagos',
+      city: 'Ikeja',
+    });
+
+    const priorClaims = localStore.issueSessionClaims(user.id);
+    expect(localStore.validateSessionClaims(user.id, priorClaims.tokenVersion, priorClaims.epoch)).toBe(
+      true
+    );
+
+    // Non-existent user returns generic 200 without revealing account existence
+    const unknownRes = await forgotPasswordPost(
+      new NextRequest('http://localhost:3007/api/auth/forgot-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ emailOrPhone: 'nobody@example.ng' }),
+      })
+    );
+    expect(unknownRes.status).toBe(200);
+    expect((await unknownRes.json()).devHintCode).toBeUndefined();
+
+    // Staff/admin accounts never receive self-service password reset OTPs
+    const adminId = ensureTestAdmin();
+    const adminEmail = localStore.getProfile(adminId)!.email;
+    const staffResetReq = await forgotPasswordPost(
+      new NextRequest('http://localhost:3007/api/auth/forgot-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ emailOrPhone: adminEmail }),
+      })
+    );
+    expect(staffResetReq.status).toBe(200);
+    expect((await staffResetReq.json()).devHintCode).toBeUndefined();
+
+    // Valid ordinary user requests reset code
+    const reqRes = await forgotPasswordPost(
+      new NextRequest('http://localhost:3007/api/auth/forgot-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ emailOrPhone: 'tolu.reset@example.ng' }),
+      })
+    );
+    expect(reqRes.status).toBe(200);
+    const { devHintCode } = (await reqRes.json()) as { devHintCode: string };
+    expect(devHintCode).toMatch(/^\d{6}$/);
+
+    // Stored reset token is hashed, never plaintext
+    const rawDb = JSON.parse(fs.readFileSync(DB_FILE, 'utf8')) as LocalDatabase;
+    expect(rawDb.passwordResetTokens?.[0]?.tokenHash).not.toBe(devHintCode);
+
+    // Wrong code fails cleanly with 400
+    const badCodeRes = await resetPasswordPost(
+      new NextRequest('http://localhost:3007/api/auth/reset-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          emailOrPhone: 'tolu.reset@example.ng',
+          code: '000000',
+          newPassword: newPass,
+        }),
+      })
+    );
+    expect(badCodeRes.status).toBe(400);
+
+    // Valid code resets password, invalidates prior sessions, and consumes token
+    const okResetRes = await resetPasswordPost(
+      new NextRequest('http://localhost:3007/api/auth/reset-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          emailOrPhone: 'tolu.reset@example.ng',
+          code: devHintCode,
+          newPassword: newPass,
+        }),
+      })
+    );
+    expect(okResetRes.status).toBe(200);
+
+    // Replaying the same one-time code fails
+    const replayRes = await resetPasswordPost(
+      new NextRequest('http://localhost:3007/api/auth/reset-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          emailOrPhone: 'tolu.reset@example.ng',
+          code: devHintCode,
+          newPassword: `${newPass}2`,
+        }),
+      })
+    );
+    expect(replayRes.status).toBe(400);
+
+    // Prior session cookie invalidated; old password rejected; new password succeeds
+    expect(localStore.validateSessionClaims(user.id, priorClaims.tokenVersion, priorClaims.epoch)).toBe(
+      false
+    );
+    expect(() => localStore.loginWithCredentials('tolu.reset@example.ng', oldPass)).toThrow(AppError);
+    expect(localStore.loginWithCredentials('tolu.reset@example.ng', newPass).id).toBe(user.id);
   });
 
   it('passes automated working-tree secret scan with zero findings', () => {

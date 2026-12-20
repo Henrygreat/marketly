@@ -31,6 +31,7 @@ $$;
 -- Enable RLS across all tables
 alter table public.profiles enable row level security;
 alter table public.verification_challenges enable row level security;
+alter table public.password_reset_tokens enable row level security;
 alter table public.listings enable row level security;
 alter table public.saved_listings enable row level security;
 alter table public.saved_searches enable row level security;

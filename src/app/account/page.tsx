@@ -45,9 +45,16 @@ export default function AccountPage() {
   } = useAuth();
 
   // Auth forms
-  const [authTab, setAuthTab] = useState<'login' | 'register'>('login');
+  const [authTab, setAuthTab] = useState<'login' | 'register' | 'forgot'>('login');
   const [emailOrPhone, setEmailOrPhone] = useState('');
   const [password, setPassword] = useState('');
+  const [resetEmailOrPhone, setResetEmailOrPhone] = useState('');
+  const [resetCode, setResetCode] = useState('');
+  const [resetNewPassword, setResetNewPassword] = useState('');
+  const [resetConfirmPassword, setResetConfirmPassword] = useState('');
+  const [resetStep, setResetStep] = useState<'request' | 'confirm'>('request');
+  const [resetMessage, setResetMessage] = useState<string | null>(null);
+  const [resetDevHint, setResetDevHint] = useState<string | null>(null);
   const [fullName, setFullName] = useState('');
   const [regEmail, setRegEmail] = useState('');
   const [regPhone, setRegPhone] = useState('+234');
@@ -187,6 +194,69 @@ export default function AccountPage() {
     }
   }
 
+  async function handleForgotRequest(e: React.FormEvent) {
+    e.preventDefault();
+    setAuthError(null);
+    setResetMessage(null);
+    setResetDevHint(null);
+    setAuthBusy(true);
+    try {
+      const res = await fetch('/api/auth/forgot-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ emailOrPhone: resetEmailOrPhone }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Could not request password reset.');
+      setResetStep('confirm');
+      setResetMessage(data.message);
+      if (data.devHintCode) {
+        setResetDevHint(String(data.devHintCode));
+      }
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Password reset request failed.');
+    } finally {
+      setAuthBusy(false);
+    }
+  }
+
+  async function handleResetConfirm(e: React.FormEvent) {
+    e.preventDefault();
+    setAuthError(null);
+    setResetMessage(null);
+    if (resetNewPassword !== resetConfirmPassword) {
+      setAuthError('New password and confirmation do not match.');
+      return;
+    }
+    setAuthBusy(true);
+    try {
+      const res = await fetch('/api/auth/reset-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          emailOrPhone: resetEmailOrPhone,
+          code: resetCode,
+          newPassword: resetNewPassword,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Password reset failed.');
+      setEmailOrPhone(resetEmailOrPhone);
+      setPassword('');
+      setResetCode('');
+      setResetNewPassword('');
+      setResetConfirmPassword('');
+      setResetStep('request');
+      setResetDevHint(null);
+      setAuthTab('login');
+      setResetMessage(data.message);
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Password reset failed.');
+    } finally {
+      setAuthBusy(false);
+    }
+  }
+
   async function handleListingUpdate(
     listingId: string,
     patch: { status?: ListingStatus; renew?: boolean }
@@ -320,7 +390,10 @@ export default function AccountPage() {
           <div className="flex gap-2 rounded-2xl bg-surface p-1">
             <button
               type="button"
-              onClick={() => setAuthTab('login')}
+              onClick={() => {
+                setAuthTab('login');
+                setAuthError(null);
+              }}
               className={`flex-1 rounded-xl py-2 text-sm font-semibold ${
                 authTab === 'login' ? 'bg-white text-ink shadow-sm' : 'text-ink-muted'
               }`}
@@ -329,7 +402,11 @@ export default function AccountPage() {
             </button>
             <button
               type="button"
-              onClick={() => setAuthTab('register')}
+              onClick={() => {
+                setAuthTab('register');
+                setAuthError(null);
+                setResetMessage(null);
+              }}
               className={`flex-1 rounded-xl py-2 text-sm font-semibold ${
                 authTab === 'register' ? 'bg-white text-ink shadow-sm' : 'text-ink-muted'
               }`}
@@ -337,6 +414,12 @@ export default function AccountPage() {
               Create Account
             </button>
           </div>
+
+          {resetMessage && authTab === 'login' && (
+            <div className="mt-4 rounded-xl border border-brand-200 bg-brand-50 p-3 text-xs font-semibold text-brand-800">
+              {resetMessage}
+            </div>
+          )}
 
           {authError && (
             <div className="mt-4 space-y-2 rounded-xl border border-red-200 bg-red-50 p-3 text-xs font-semibold text-red-800">
@@ -383,7 +466,23 @@ export default function AccountPage() {
                 />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-bold text-ink">Password</label>
+                <div className="mb-1 flex items-center justify-between">
+                  <label className="block text-xs font-bold text-ink">Password</label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setResetEmailOrPhone(emailOrPhone);
+                      setResetStep('request');
+                      setResetMessage(null);
+                      setResetDevHint(null);
+                      setAuthError(null);
+                      setAuthTab('forgot');
+                    }}
+                    className="text-xs font-semibold text-brand-700 hover:underline"
+                  >
+                    Forgot password?
+                  </button>
+                </div>
                 <input
                   type="password"
                   required
@@ -401,6 +500,122 @@ export default function AccountPage() {
                 {authBusy ? 'Signing in...' : 'Sign In'}
               </button>
             </form>
+          ) : authTab === 'forgot' ? (
+            <div className="mt-5 space-y-4">
+              <div>
+                <h2 className="font-display text-lg font-bold text-ink">Reset Your Password</h2>
+                <p className="mt-0.5 text-xs text-ink-muted">
+                  Enter your registered email or +234 phone number to receive a 6-digit reset code.
+                  Staff &amp; admin accounts must reset via their Super Admin or CLI recovery.
+                </p>
+              </div>
+
+              {resetMessage && (
+                <div className="rounded-xl border border-brand-200 bg-brand-50 p-3 text-xs font-semibold text-brand-800">
+                  <p>{resetMessage}</p>
+                  {resetDevHint && (
+                    <p className="mt-1">
+                      Sandbox reset code: <code className="font-bold">{resetDevHint}</code>
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {resetStep === 'request' ? (
+                <form onSubmit={handleForgotRequest} className="space-y-4">
+                  <div>
+                    <label className="mb-1 block text-xs font-bold text-ink">
+                      Email or +234 Phone Number
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={resetEmailOrPhone}
+                      onChange={(e) => setResetEmailOrPhone(e.target.value)}
+                      placeholder="amina.bello@example.ng or +234809..."
+                      className="h-11 w-full rounded-xl border border-surface-border bg-surface px-3 text-sm"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={authBusy}
+                    className="h-11 w-full rounded-xl bg-brand-600 text-sm font-semibold text-white hover:bg-brand-700 disabled:opacity-50"
+                  >
+                    {authBusy ? 'Sending code...' : 'Send Reset Code'}
+                  </button>
+                </form>
+              ) : (
+                <form onSubmit={handleResetConfirm} className="space-y-3.5">
+                  <div>
+                    <label className="mb-1 block text-xs font-bold text-ink">
+                      Account Email or +234 Phone
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={resetEmailOrPhone}
+                      onChange={(e) => setResetEmailOrPhone(e.target.value)}
+                      className="h-10 w-full rounded-xl border border-surface-border bg-surface px-3 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-bold text-ink">6-Digit Code</label>
+                    <input
+                      type="text"
+                      required
+                      value={resetCode}
+                      onChange={(e) => setResetCode(e.target.value)}
+                      placeholder="e.g. 482910"
+                      className="h-10 w-full rounded-xl border border-surface-border bg-surface px-3 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-bold text-ink">
+                      New Password (min 8 chars)
+                    </label>
+                    <input
+                      type="password"
+                      required
+                      minLength={8}
+                      value={resetNewPassword}
+                      onChange={(e) => setResetNewPassword(e.target.value)}
+                      className="h-10 w-full rounded-xl border border-surface-border bg-surface px-3 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-bold text-ink">
+                      Confirm New Password
+                    </label>
+                    <input
+                      type="password"
+                      required
+                      minLength={8}
+                      value={resetConfirmPassword}
+                      onChange={(e) => setResetConfirmPassword(e.target.value)}
+                      className="h-10 w-full rounded-xl border border-surface-border bg-surface px-3 text-sm"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={authBusy}
+                    className="h-11 w-full rounded-xl bg-brand-600 text-sm font-semibold text-white hover:bg-brand-700 disabled:opacity-50"
+                  >
+                    {authBusy ? 'Updating password...' : 'Reset Password'}
+                  </button>
+                </form>
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  setAuthTab('login');
+                  setAuthError(null);
+                }}
+                className="text-xs font-semibold text-ink-muted hover:text-ink"
+              >
+                ← Back to Sign In
+              </button>
+            </div>
           ) : (
             <form onSubmit={handleRegisterSubmit} className="mt-5 space-y-3.5">
               <div>

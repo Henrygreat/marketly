@@ -480,5 +480,70 @@ describe('Real PostgreSQL Admin Recovery CLI & Transaction Integration', () => {
       reason: 'Super Admin approved setting update',
     });
     expect(cfg.maxSponsoredSlots).toBe(4);
-  });
+
+    // Postgres listing sponsorship preservation + protected promotion + forgot-password flow
+    const sellerPass = `Seller-${crypto.randomBytes(8).toString('hex')}!1`;
+    const seller = await postgresStore.registerUser({
+      fullName: 'PG Seller',
+      email: 'pg.seller@marketly.ng',
+      password: sellerPass,
+      state: 'Lagos',
+      city: 'Ikeja',
+    });
+    const pgListing = await postgresStore.createListing(seller.id, {
+      title: 'Samsung S24 Ultra 512GB',
+      description: 'Clean Samsung Galaxy S24 Ultra with box in Ikeja.',
+      category: 'electronics',
+      condition: 'foreign_used',
+      priceNgn: 1350000,
+      isNegotiable: true,
+      state: 'Lagos',
+      city: 'Ikeja',
+      area: 'Computer Village',
+      attributes: {},
+      photos: [],
+      status: 'active',
+    });
+
+    // Moderator promotes via dedicated endpoint method
+    const promotedListing = await postgresStore.setListingPromotion('pg-user-1', pgListing.id, {
+      isPromoted: true,
+      durationDays: 10,
+      reason: 'PG billing approved promotion',
+    });
+    expect(promotedListing.isPromoted).toBe(true);
+
+    // Ordinary seller edits normal fields and preserves existing promotion cleanly
+    const sellerEdited = await postgresStore.updateListing(seller.id, pgListing.id, {
+      title: 'Samsung S24 Ultra 512GB Updated',
+    });
+    expect(sellerEdited.isPromoted).toBe(true);
+    expect(sellerEdited.promotedUntil).toBe(promotedListing.promotedUntil);
+
+    // Ordinary seller cannot alter promotion via updateListing
+    await expect(
+      postgresStore.updateListing(seller.id, pgListing.id, { isPromoted: false })
+    ).rejects.toThrow(/promotion management permission/i);
+
+    // Ordinary user self-service forgot-password flow on Postgres
+    const priorSellerClaims = await postgresStore.issueSessionClaims(seller.id);
+    const resetReq = await postgresStore.requestPasswordReset('pg.seller@marketly.ng');
+    expect(resetReq.devHintCode).toMatch(/^\d{6}$/);
+    const nextSellerPass = `SellerNew-${crypto.randomBytes(8).toString('hex')}!2`;
+    await postgresStore.confirmPasswordReset(
+      'pg.seller@marketly.ng',
+      resetReq.devHintCode!,
+      nextSellerPass
+    );
+    expect(
+      await postgresStore.validateSessionClaims(
+        seller.id,
+        priorSellerClaims.tokenVersion,
+        priorSellerClaims.epoch
+      )
+    ).toBe(false);
+    expect((await postgresStore.loginWithCredentials('pg.seller@marketly.ng', nextSellerPass)).id).toBe(
+      seller.id
+    );
+  }, 15_000);
 });

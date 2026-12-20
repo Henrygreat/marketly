@@ -35,12 +35,11 @@ const createListingSchema = z.object({
     )
     .default([]),
   status: z.enum(['draft', 'active']).default('active'),
-  isPromoted: z.boolean().optional(),
 });
 
 export async function GET(req: NextRequest) {
   try {
-    const viewerId = await getCurrentUserId();
+    const viewerId = await getCurrentUserId(req);
     const { searchParams } = new URL(req.url);
 
     const query = searchParams.get('q') ?? '';
@@ -91,7 +90,7 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const userId = await getCurrentUserId();
+    const userId = await getCurrentUserId(req);
     const body = await req.json();
     const parsed = createListingSchema.parse(body);
     const listing = await getStore().createListing(userId, parsed);

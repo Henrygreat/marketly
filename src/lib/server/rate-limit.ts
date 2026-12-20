@@ -1,5 +1,11 @@
 export interface RateLimitRule {
-  action: 'create_listing' | 'send_message' | 'create_report' | 'create_offer' | 'request_verification';
+  action:
+    | 'create_listing'
+    | 'send_message'
+    | 'create_report'
+    | 'create_offer'
+    | 'request_verification'
+    | 'password_reset';
   windowMs: number;
   maxRequests: number;
 }
@@ -29,6 +35,11 @@ export const RATE_LIMIT_RULES: Record<RateLimitRule['action'], RateLimitRule> = 
     action: 'request_verification',
     windowMs: 15 * 60 * 1000, // 15 minutes
     maxRequests: 6,
+  },
+  password_reset: {
+    action: 'password_reset',
+    windowMs: 60 * 60 * 1000, // 1 hour
+    maxRequests: 5,
   },
 };
 

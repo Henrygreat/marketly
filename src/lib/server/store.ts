@@ -42,7 +42,7 @@ import { hashCode, hashPassword, verifyPassword } from './password';
 import { assertProductionSecurityConfig } from './production-guard';
 import { AppError } from './errors';
 import { listingMatchesSavedSearch, matchesAttributeFilters } from './matching';
-import { deliverVerificationCode } from './notifications';
+import { deliverPasswordResetCode, deliverVerificationCode } from './notifications';
 import { RATE_LIMIT_RULES, RateLimitError, type RateLimitRule } from './rate-limit';
 import { createInitialSeedDatabase, type LocalDatabase, type StoredProfile } from './seed-data';
 import {
@@ -74,6 +74,7 @@ function createEmptyDatabase(): LocalDatabase {
     systemSettings: defaultSystemSettings(),
     profiles: [],
     verificationChallenges: [],
+    passwordResetTokens: [],
     listings: [],
     savedListings: [],
     savedSearches: [],
@@ -141,6 +142,7 @@ function ensureDbFile(): LocalDatabase {
       sellerReviews: parsed.sellerReviews ?? base.sellerReviews,
       callbackRequests: parsed.callbackRequests ?? [],
       appeals: parsed.appeals ?? [],
+      passwordResetTokens: parsed.passwordResetTokens ?? [],
     } as LocalDatabase;
   } catch {
     const seed = emptyFallback();
@@ -153,9 +155,24 @@ function saveDb(db: LocalDatabase): void {
   if (!fs.existsSync(DATA_DIR)) {
     fs.mkdirSync(DATA_DIR, { recursive: true });
   }
-  const tempFile = `${DB_FILE}.${process.pid}.${Date.now()}.tmp`;
-  fs.writeFileSync(tempFile, JSON.stringify(db, null, 2), 'utf8');
-  fs.renameSync(tempFile, DB_FILE);
+  const serialized = JSON.stringify(db, null, 2);
+  const tempFile = `${DB_FILE}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`;
+  fs.writeFileSync(tempFile, serialized, 'utf8');
+  try {
+    fs.renameSync(tempFile, DB_FILE);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code === 'EPERM' || code === 'EBUSY') {
+      fs.writeFileSync(DB_FILE, serialized, 'utf8');
+      try {
+        fs.unlinkSync(tempFile);
+      } catch {
+        // Ignore cleanup failure
+      }
+      return;
+    }
+    throw err;
+  }
 }
 
 export function toPublicSeller(
@@ -473,6 +490,94 @@ export const localStore = {
     user.lastLoginAt = now;
     saveDb(db);
     return stripPrivateProfile(user);
+  },
+
+  async requestPasswordReset(emailOrPhone: string): Promise<{
+    deliveredExternally: boolean;
+    provider: string;
+    devHintCode?: string;
+  }> {
+    const db = ensureDbFile();
+    const raw = emailOrPhone.trim();
+    const normalizedPhone = normalizeNigerianPhone(raw);
+    const user = db.profiles.find(
+      (p) =>
+        p.email.toLowerCase() === raw.toLowerCase() ||
+        (normalizedPhone && p.phoneE164 === normalizedPhone)
+    );
+    // Avoid account enumeration and never allow unauthenticated OTP reset for administrative roles
+    if (!user || user.isSuspended || normalizeRole(user.role) !== 'USER') {
+      return { deliveredExternally: false, provider: 'silent' };
+    }
+
+    enforceRateLimit(db, user.id, 'password_reset');
+
+    const code = crypto.randomInt(100000, 1000000).toString();
+    const now = new Date().toISOString();
+    db.passwordResetTokens = db.passwordResetTokens ?? [];
+    for (const tok of db.passwordResetTokens) {
+      if (tok.userId === user.id && !tok.usedAt) {
+        tok.usedAt = now;
+      }
+    }
+    db.passwordResetTokens.push({
+      id: `rst-${crypto.randomUUID().slice(0, 8)}`,
+      userId: user.id,
+      tokenHash: hashCode(code),
+      expiresAt: new Date(Date.now() + 15 * 60_000).toISOString(),
+      usedAt: null,
+      createdAt: now,
+    });
+    saveDb(db);
+
+    const usePhone = Boolean(normalizedPhone && user.phoneE164 === normalizedPhone);
+    return deliverPasswordResetCode({
+      channel: usePhone ? 'phone' : 'email',
+      target: usePhone && user.phoneE164 ? user.phoneE164 : user.email,
+      code,
+      fullName: user.fullName,
+    });
+  },
+
+  confirmPasswordReset(emailOrPhone: string, code: string, newPassword: string): void {
+    const db = ensureDbFile();
+    if (newPassword.length < 8) {
+      throw new AppError('New password must be at least 8 characters long.', 400);
+    }
+    const raw = emailOrPhone.trim();
+    const normalizedPhone = normalizeNigerianPhone(raw);
+    const user = db.profiles.find(
+      (p) =>
+        p.email.toLowerCase() === raw.toLowerCase() ||
+        (normalizedPhone && p.phoneE164 === normalizedPhone)
+    );
+    if (!user || user.isSuspended || normalizeRole(user.role) !== 'USER') {
+      throw new AppError('Invalid or expired password reset code.', 400);
+    }
+
+    const codeHash = hashCode(code.trim());
+    const nowMs = Date.now();
+    const tokens = db.passwordResetTokens ?? [];
+    const match = tokens
+      .slice()
+      .reverse()
+      .find(
+        (t) =>
+          t.userId === user.id &&
+          !t.usedAt &&
+          t.tokenHash === codeHash &&
+          new Date(t.expiresAt).getTime() > nowMs
+      );
+    if (!match) {
+      throw new AppError('Invalid or expired password reset code.', 400);
+    }
+
+    const now = new Date().toISOString();
+    match.usedAt = now;
+    user.passwordHash = hashPassword(newPassword);
+    user.tokenVersion = Number(user.tokenVersion ?? 1) + 1;
+    user.lastActiveAt = now;
+    saveDb(db);
   },
 
   reauthenticateUser(userId: string | null, password: string): { reauthenticatedAt: string } {
@@ -984,6 +1089,7 @@ export const localStore = {
       status: ListingStatus;
       renew: boolean;
       isPromoted: boolean;
+      promotedUntil: string | null;
     }>
   ): Listing {
     const db = ensureDbFile();
@@ -1052,14 +1158,26 @@ export const localStore = {
     if (updates.renew) {
       listing.renewedAt = new Date().toISOString();
     }
-    if (updates.isPromoted !== undefined) {
-      if (!hasPermission(user.role, 'promotions.manage')) {
-        throw new AppError('Sponsored placements require promotion management permission.', 403);
-      }
-      listing.isPromoted = updates.isPromoted;
-      listing.promotedUntil = updates.isPromoted
-        ? new Date(Date.now() + 7 * 86_400_000).toISOString()
-        : null;
+
+    const wantsPromotedChange =
+      updates.isPromoted !== undefined && updates.isPromoted !== listing.isPromoted;
+    const wantsPromotedUntilChange =
+      updates.promotedUntil !== undefined && updates.promotedUntil !== listing.promotedUntil;
+
+    if (
+      (wantsPromotedChange || wantsPromotedUntilChange) &&
+      !hasPermission(user.role, 'promotions.manage')
+    ) {
+      throw new AppError('Sponsored placements require promotion management permission.', 403);
+    }
+    if (wantsPromotedChange || wantsPromotedUntilChange) {
+      listing.isPromoted = updates.isPromoted ?? listing.isPromoted;
+      listing.promotedUntil =
+        updates.promotedUntil !== undefined
+          ? updates.promotedUntil
+          : listing.isPromoted
+            ? new Date(Date.now() + 7 * 86_400_000).toISOString()
+            : null;
     }
 
     listing.updatedAt = new Date().toISOString();
@@ -1068,6 +1186,42 @@ export const localStore = {
       triggerSavedSearchAlertsForListing(db, listing);
     }
 
+    saveDb(db);
+    return listing;
+  },
+
+  setListingPromotion(
+    userId: string | null,
+    listingId: string,
+    input: { isPromoted: boolean; durationDays?: number; reason?: string }
+  ): Listing {
+    const db = ensureDbFile();
+    const actor = requirePermission(db, userId, 'promotions.manage');
+    const listing = db.listings.find((l) => l.id === listingId);
+    if (!listing) {
+      throw new AppError('Listing not found.', 404);
+    }
+    const now = new Date().toISOString();
+    const days = Math.min(Math.max(input.durationDays ?? 7, 1), 90);
+    listing.isPromoted = input.isPromoted;
+    listing.promotedUntil = input.isPromoted
+      ? new Date(Date.now() + days * 86_400_000).toISOString()
+      : null;
+    listing.updatedAt = now;
+
+    db.moderationAuditLogs.unshift({
+      id: `aud-${crypto.randomUUID().slice(0, 8)}`,
+      actorId: actor.id,
+      action: input.isPromoted ? 'promote_listing' : 'unpromote_listing',
+      targetListingId: listing.id,
+      targetUserId: listing.sellerId,
+      reportId: null,
+      reason:
+        input.reason?.trim() ||
+        (input.isPromoted ? `Promoted for ${days} days` : 'Sponsored placement removed'),
+      metadata: { actorRole: actor.role, durationDays: days },
+      createdAt: now,
+    });
     saveDb(db);
     return listing;
   },

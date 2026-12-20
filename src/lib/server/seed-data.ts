@@ -35,6 +35,15 @@ export interface VerificationChallengeRecord {
   createdAt: string;
 }
 
+export interface PasswordResetRecord {
+  id: string;
+  userId: string;
+  tokenHash: string;
+  expiresAt: string;
+  usedAt: string | null;
+  createdAt: string;
+}
+
 export interface RateLimitEvent {
   userId: string;
   action: string;
@@ -47,6 +56,7 @@ export interface LocalDatabase {
   systemSettings?: SystemSettingsConfig;
   profiles: StoredProfile[];
   verificationChallenges: VerificationChallengeRecord[];
+  passwordResetTokens?: PasswordResetRecord[];
   listings: Listing[];
   savedListings: Array<{ userId: string; listingId: string; createdAt: string }>;
   savedSearches: SavedSearch[];
@@ -601,6 +611,7 @@ export function createInitialSeedDatabase(options?: { demoPassword?: string }): 
     adminBootstrapCompletedAt: null,
     profiles,
     verificationChallenges: [],
+    passwordResetTokens: [],
     listings,
     savedListings: [{ userId: 'user-funke', listingId: 'lst-iphone-14-pro', createdAt: daysAgo(1) }],
     savedSearches,

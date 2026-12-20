@@ -106,6 +106,17 @@ create table if not exists public.verification_challenges (
   created_at timestamptz not null default now()
 );
 
+create table if not exists public.password_reset_tokens (
+  id text primary key,
+  user_id text not null references public.profiles(id) on delete cascade,
+  token_hash text not null,
+  expires_at timestamptz not null,
+  used_at timestamptz,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_password_reset_user on public.password_reset_tokens (user_id, created_at desc);
+
 create table if not exists public.listings (
   id text primary key,
   seller_id text not null references public.profiles(id) on delete cascade,

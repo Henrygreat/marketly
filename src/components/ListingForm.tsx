@@ -19,7 +19,6 @@ import {
 import { CATEGORIES, CATEGORY_MAP, CONDITION_LABELS } from '@/lib/categories';
 import { formatNaira } from '@/lib/format';
 import { ALL_STATES, getCitiesForState } from '@/lib/nigeria';
-import { hasPermission } from '@/lib/rbac';
 import type { CategorySlug, Listing, ListingCondition, ListingPhoto } from '@/lib/types';
 import { useAuth } from './AuthProvider';
 import { CategoryIcon } from './CategoryIcon';
@@ -71,7 +70,6 @@ export function ListingForm({ existing }: { existing?: Listing }) {
   const [stateVal, setStateVal] = useState(existing?.state ?? user?.state ?? 'Lagos');
   const [cityVal, setCityVal] = useState(existing?.city ?? user?.city ?? 'Ikeja');
   const [areaVal, setAreaVal] = useState(existing?.area ?? user?.area ?? '');
-  const [isPromoted, setIsPromoted] = useState(existing?.isPromoted ?? false);
 
   // AI-assisted grounded drafting
   const [aiNotes, setAiNotes] = useState('');
@@ -284,7 +282,6 @@ export function ListingForm({ existing }: { existing?: Listing }) {
         attributes,
         photos: finalPhotos,
         status,
-        isPromoted,
       };
 
       const res = await fetch(existing ? `/api/listings/${existing.id}` : '/api/listings', {
@@ -767,29 +764,12 @@ export function ListingForm({ existing }: { existing?: Listing }) {
               </div>
             </div>
 
-            {hasPermission(user?.role, 'promotions.manage') ? (
-              <label className="flex cursor-pointer items-start gap-3 rounded-2xl border border-surface-border bg-surface p-4">
-                <input
-                  type="checkbox"
-                  checked={isPromoted}
-                  onChange={(e) => setIsPromoted(e.target.checked)}
-                  className="mt-1 h-4 w-4 rounded accent-accent-500"
-                />
-                <div>
-                  <span className="text-sm font-bold text-ink">
-                    Enable Sponsored Placement (Moderator)
-                  </span>
-                  <p className="text-xs text-ink-muted">
-                    Clearly displays a &ldquo;Sponsored&rdquo; badge at the top of search results.
-                  </p>
-                </div>
-              </label>
-            ) : (
-              <div className="rounded-2xl border border-surface-border bg-surface p-4 text-xs text-ink-muted">
-                <strong className="text-ink">Sponsored Placements:</strong> Promoted slots are
-                activated by moderators or billing approval once payments are configured.
-              </div>
-            )}
+            <div className="rounded-2xl border border-surface-border bg-surface p-4 text-xs text-ink-muted">
+              <strong className="text-ink">Sponsored Placements:</strong>{' '}
+              {existing?.isPromoted
+                ? 'This listing currently has an active Sponsored badge. Normal edits preserve your existing promotion status.'
+                : 'Promoted slots are activated separately by moderators or billing approval.'}
+            </div>
 
             <div className="flex justify-between pt-2">
               <button
