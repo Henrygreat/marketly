@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { formatMemberSince, formatNaira, formatRelativeTime } from '@/lib/format';
 import { ALL_STATES, formatNigerianPhoneDisplay, getCitiesForState } from '@/lib/nigeria';
+import { getRoleLabel, hasAnyAdminAccess } from '@/lib/rbac';
 import type {
   CallbackRequest,
   ListingStatus,
@@ -564,12 +565,12 @@ export default function AccountPage() {
             <h1 className="font-display text-2xl font-bold text-ink">
               {user.businessName || user.fullName}
             </h1>
-            {user.isAdmin && (
+            {hasAnyAdminAccess(user.role) && (
               <Link
                 href="/admin"
                 className="rounded-full bg-accent-50 px-3 py-0.5 text-xs font-bold text-accent-700 ring-1 ring-accent-200"
               >
-                Moderator Dashboard →
+                {getRoleLabel(user.role)} Console →
               </Link>
             )}
           </div>
@@ -1038,7 +1039,7 @@ export default function AccountPage() {
                     }`}
                   >
                     {acc.fullName.split(' ')[0]}
-                    {acc.isAdmin ? ' (Mod)' : ''}
+                    {acc.role !== 'USER' ? ` (${getRoleLabel(acc.role)})` : ''}
                   </button>
                 ))}
               </div>

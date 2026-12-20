@@ -3,6 +3,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { Pool, type PoolClient } from 'pg';
 import type {
+  AdminUserSummary,
   BuyerRequest,
   BuyerRequestResponse,
   CallbackRequest,
@@ -20,11 +21,23 @@ import type {
   ModerationAuditLog,
   ModerationReport,
   Offer,
+  Permission,
   Profile,
   PublicSellerProfile,
   SavedSearch,
   SellerReview,
+  SystemSettingsConfig,
+  UserRole,
 } from '@/lib/types';
+import {
+  canActOnTargetRole,
+  getPermissionsForRole,
+  getRoleLabel,
+  hasAnyAdminAccess,
+  hasPermission,
+  isRecentReauthentication,
+  normalizeRole,
+} from '@/lib/rbac';
 import { formatNaira } from '@/lib/format';
 import { normalizeNigerianPhone } from '@/lib/nigeria';
 import { hashCode, hashPassword, verifyPassword } from './password';
@@ -95,7 +108,6 @@ async function runDemoSeedOnly(
   const nonAdminProfiles = seed.profiles.map((p) => ({
     ...p,
     role: 'USER' as const,
-    isAdmin: false,
   }));
 
   for (const p of nonAdminProfiles) {
@@ -105,9 +117,9 @@ async function runDemoSeedOnly(
         business_name, business_slug, business_bio, opening_hours, website_url, instagram_handle,
         state, city, area, avatar_url, phone_verified, email_verified, id_verified,
         external_verified, external_verified_at, external_verification_ref,
-        role, is_admin, is_suspended, suspension_reason, last_active_at, created_at, updated_at
+        role, is_suspended, suspension_reason, last_active_at, created_at, updated_at
       ) values (
-        $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$29
+        $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29
       ) on conflict (id) do nothing`,
       [
         p.id,
@@ -134,10 +146,10 @@ async function runDemoSeedOnly(
         p.externalVerifiedAt,
         p.externalVerificationRef,
         p.role,
-        p.isAdmin,
         p.isSuspended,
         p.suspensionReason,
         p.lastActiveAt,
+        p.createdAt,
         p.createdAt,
       ]
     );
@@ -376,11 +388,42 @@ function mapProfile(r: DbRow): Profile {
     externalVerified: Boolean(r.external_verified),
     externalVerifiedAt: r.external_verified_at ? new Date(r.external_verified_at).toISOString() : null,
     externalVerificationRef: r.external_verification_ref ?? null,
-    role: Boolean(r.is_admin) || r.role === 'ADMIN' ? 'ADMIN' : 'USER',
-    isAdmin: Boolean(r.is_admin) || r.role === 'ADMIN',
+    role: normalizeRole(r.role),
     isSuspended: Boolean(r.is_suspended),
     suspensionReason: r.suspension_reason,
+    lastLoginAt: r.last_login_at ? new Date(r.last_login_at).toISOString() : null,
+    lastReauthenticatedAt: r.last_reauthenticated_at
+      ? new Date(r.last_reauthenticated_at).toISOString()
+      : null,
+    mfaEnabled: Boolean(r.mfa_enabled),
     lastActiveAt: r.last_active_at ? new Date(r.last_active_at).toISOString() : new Date(r.created_at).toISOString(),
+    createdAt: new Date(r.created_at).toISOString(),
+  };
+}
+
+function mapAdminUserSummary(r: DbRow): AdminUserSummary {
+  return {
+    id: r.id,
+    fullName: r.full_name,
+    email: r.email,
+    phoneE164: r.phone_e164 ?? null,
+    accountType: r.account_type,
+    businessName: r.business_name ?? null,
+    state: r.state,
+    city: r.city,
+    role: normalizeRole(r.role),
+    isSuspended: Boolean(r.is_suspended),
+    suspensionReason: r.suspension_reason ?? null,
+    phoneVerified: Boolean(r.phone_verified),
+    emailVerified: Boolean(r.email_verified),
+    idVerified: Boolean(r.id_verified),
+    externalVerified: Boolean(r.external_verified),
+    externalVerificationRef: r.external_verification_ref ?? null,
+    lastLoginAt: r.last_login_at ? new Date(r.last_login_at).toISOString() : null,
+    lastActiveAt: r.last_active_at
+      ? new Date(r.last_active_at).toISOString()
+      : new Date(r.created_at).toISOString(),
+    mfaEnabled: Boolean(r.mfa_enabled),
     createdAt: new Date(r.created_at).toISOString(),
   };
 }
@@ -521,9 +564,15 @@ async function requireActiveUser(pool: Pool, userId: string | null): Promise<Pro
   return profile;
 }
 
-async function requireAdminUser(pool: Pool, userId: string | null): Promise<Profile> {
+async function requirePermissionUser(
+  pool: Pool,
+  userId: string | null,
+  permission: Permission
+): Promise<Profile> {
   const user = await requireActiveUser(pool, userId);
-  if (!user.isAdmin) throw new AppError('Moderator permissions required.', 403);
+  if (!hasPermission(user.role, permission)) {
+    throw new AppError(`Forbidden: requires ${permission} permission.`, 403);
+  }
   return user;
 }
 
@@ -811,8 +860,8 @@ export const postgresStore = {
     const { rows } = await pool.query(
       `insert into public.profiles (
         id, full_name, email, password_hash, phone_e164, account_type,
-        business_name, business_slug, business_bio, opening_hours, state, city, area, role, is_admin
-      ) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'USER',false) returning *`,
+        business_name, business_slug, business_bio, opening_hours, state, city, area, role, last_login_at
+      ) values ($1::text,$2::text,$3::text,$4::text,$5::text,$6::text,$7::text,$8::text,$9::text,$10::text,$11::text,$12::text,$13::text,'USER',now()) returning *`,
       [
         id,
         input.fullName.trim(),
@@ -853,10 +902,32 @@ export const postgresStore = {
         403
       );
     }
-    await pool.query('update public.profiles set last_active_at = now() where id = $1', [
-      profile.id,
-    ]);
+    await pool.query(
+      'update public.profiles set last_active_at = now(), last_login_at = now() where id = $1::text',
+      [profile.id]
+    );
     return profile;
+  },
+
+  async reauthenticateUser(
+    userId: string | null,
+    password: string
+  ): Promise<{ reauthenticatedAt: string }> {
+    const pool = await ensurePostgresReady();
+    const user = await requireActiveUser(pool, userId);
+    const { rows } = await pool.query<{ password_hash: string }>(
+      'select password_hash from public.profiles where id = $1::text limit 1',
+      [user.id]
+    );
+    if (!rows[0] || !verifyPassword(password, rows[0].password_hash)) {
+      throw new AppError('Password confirmation failed. Please re-enter your current password.', 401);
+    }
+    const now = new Date().toISOString();
+    await pool.query(
+      'update public.profiles set last_reauthenticated_at = $1::timestamptz, last_active_at = $2::timestamptz where id = $3::text',
+      [now, now, user.id]
+    );
+    return { reauthenticatedAt: now };
   },
 
   async issueSessionClaims(userId: string): Promise<{ tokenVersion: number; epoch: string | null }> {
@@ -908,21 +979,24 @@ export const postgresStore = {
   async getDemoDirectory() {
     const pool = await ensurePostgresReady();
     const { rows } = await pool.query(
-      `select id, full_name, email, account_type, business_name, city, state, is_admin
+      `select id, full_name, email, account_type, business_name, city, state, role
        from public.profiles order by created_at asc limit 5`
     );
-    return rows.map((p) => ({
-      id: p.id as string,
-      fullName: p.full_name as string,
-      email: p.email as string,
-      roleLabel: p.is_admin
-        ? 'Moderator / Admin'
-        : p.business_name
-          ? `Business Seller (${p.business_name})`
-          : `Member (${p.city}, ${p.state})`,
-      accountType: p.account_type as 'individual' | 'business',
-      isAdmin: Boolean(p.is_admin),
-    }));
+    return rows.map((p) => {
+      const role = normalizeRole(p.role);
+      return {
+        id: p.id as string,
+        fullName: p.full_name as string,
+        email: p.email as string,
+        roleLabel: hasAnyAdminAccess(role)
+          ? getRoleLabel(role)
+          : p.business_name
+            ? `Business Seller (${p.business_name})`
+            : `Member (${p.city}, ${p.state})`,
+        accountType: p.account_type as 'individual' | 'business',
+        role,
+      };
+    });
   },
 
   async updateOwnProfile(
@@ -1068,7 +1142,7 @@ export const postgresStore = {
     let actorId = input.actorId ?? null;
     if (!actorId) {
       const adm = await pool.query(
-        'select id from public.profiles where is_admin = true order by created_at asc limit 1'
+        "select id from public.profiles where role in ('SUPER_ADMIN', 'VERIFICATION_OFFICER') order by created_at asc limit 1"
       );
       actorId = (adm.rows[0]?.id as string | undefined) ?? null;
     }
@@ -1288,14 +1362,15 @@ export const postgresStore = {
     if (!row) return null;
     const listing = mapListing(row);
 
-    let isAdmin = false;
+    let viewerCanModerate = false;
     if (viewerId) {
-      const vRes = await pool.query('select is_admin from public.profiles where id = $1', [
-        viewerId,
-      ]);
-      isAdmin = Boolean(vRes.rows[0]?.is_admin);
+      const vRes = await pool.query<{ role: string }>(
+        'select role from public.profiles where id = $1::text',
+        [viewerId]
+      );
+      viewerCanModerate = hasPermission(normalizeRole(vRes.rows[0]?.role), 'listings.moderate');
     }
-    const isOwnerOrAdmin = Boolean(viewerId && (viewerId === listing.sellerId || isAdmin));
+    const isOwnerOrAdmin = Boolean(viewerId && (viewerId === listing.sellerId || viewerCanModerate));
     if (
       (listing.status === 'draft' ||
         listing.status === 'removed' ||
@@ -1370,19 +1445,22 @@ export const postgresStore = {
       [user.id, input.city]
     );
 
+    const canModerate = hasPermission(user.role, 'listings.moderate');
+    const canPromote = hasPermission(user.role, 'promotions.manage');
+
     const { resolvedStatus, moderationNote } = evaluateListingPublishGuard({
       category: input.category,
       priceNgn: Math.round(input.priceNgn),
       title: input.title,
       sellerPhoneVerified: user.phoneVerified,
       sellerExternalVerified: user.externalVerified,
-      sellerIsAdmin: user.isAdmin,
+      sellerIsAdmin: canModerate,
       recentSameCityTitles: recentRes.rows.map((r) => r.title),
       requestedStatus: input.status,
     });
 
-    // Only admins can activate sponsored placements directly without a configured payment step
-    const allowPromoted = Boolean(input.isPromoted && user.isAdmin);
+    // Only accounts with promotions.manage permission can activate sponsored placements without billing
+    const allowPromoted = Boolean(input.isPromoted && canPromote);
     const id = `lst-${crypto.randomUUID().slice(0, 8)}`;
     const photos = input.photos.map((p, idx) => ({ ...p, order: idx }));
     const promotedUntil = allowPromoted
@@ -1457,17 +1535,20 @@ export const postgresStore = {
     if (!found[0]) throw new AppError('Listing not found.', 404);
     const current = mapListing(found[0]);
 
-    if (current.sellerId !== user.id && !user.isAdmin) {
+    const canModerate = hasPermission(user.role, 'listings.moderate');
+    const canPromote = hasPermission(user.role, 'promotions.manage');
+
+    if (current.sellerId !== user.id && !canModerate) {
       throw new AppError('You can only edit your own listings.', 403);
     }
-    if (current.status === 'removed' && !user.isAdmin) {
+    if (current.status === 'removed' && !canModerate) {
       throw new AppError('Removed listings cannot be republished without moderator review.', 403);
     }
-    if (updates.status === 'removed' && !user.isAdmin) {
+    if (updates.status === 'removed' && !canModerate) {
       throw new AppError('Only moderators can mark a listing as removed.', 403);
     }
-    if (updates.isPromoted !== undefined && !user.isAdmin) {
-      throw new AppError('Sponsored placements require moderator or billing approval.', 403);
+    if (updates.isPromoted !== undefined && !canPromote) {
+      throw new AppError('Sponsored placements require promotion management permission.', 403);
     }
 
     const nextPrice =
@@ -1494,7 +1575,7 @@ export const postgresStore = {
         title: updates.title ?? current.title,
         sellerPhoneVerified: user.phoneVerified,
         sellerExternalVerified: user.externalVerified,
-        sellerIsAdmin: user.isAdmin,
+        sellerIsAdmin: canModerate,
         recentSameCityTitles: [],
         requestedStatus: 'active',
       });
@@ -2261,9 +2342,12 @@ export const postgresStore = {
 
   async getAdminModerationState(userId: string | null) {
     const pool = await ensurePostgresReady();
-    await requireAdminUser(pool, userId);
+    const actor = await requirePermissionUser(pool, userId, 'users.view');
+    const permissions = getPermissionsForRole(actor.role);
+    const canViewAudit = hasPermission(actor.role, 'audit.view');
+    const canReviewVerifications = hasPermission(actor.role, 'verification.review');
 
-    const [repRes, pendRes, aplRes, audRes, statsRes] = await Promise.all([
+    const [repRes, pendRes, aplRes, audRes, statsRes, usersRes] = await Promise.all([
       pool.query(
         `select r.*,
                 rep.full_name as reporter_name,
@@ -2289,12 +2373,14 @@ export const postgresStore = {
          join public.profiles p on p.id = a.user_id
          order by a.created_at desc`
       ),
-      pool.query(
-        `select a.*, act.full_name as actor_name
-         from public.moderation_audit_logs a
-         left join public.profiles act on act.id = a.actor_id
-         order by a.created_at desc`
-      ),
+      canViewAudit
+        ? pool.query(
+            `select a.*, act.full_name as actor_name
+             from public.moderation_audit_logs a
+             left join public.profiles act on act.id = a.actor_id
+             order by a.created_at desc`
+          )
+        : Promise.resolve({ rows: [] as DbRow[] }),
       pool.query(`
         select
           (select count(*)::int from public.reports where status = 'open') as open_reports,
@@ -2304,9 +2390,19 @@ export const postgresStore = {
           (select count(*)::int from public.listings where status = 'removed') as removed_listings,
           (select count(*)::int from public.profiles where is_suspended = true) as suspended_accounts
       `),
+      pool.query('select * from public.profiles order by created_at desc'),
     ]);
 
+    const users = usersRes.rows.map(mapAdminUserSummary);
+    const verificationQueue = canReviewVerifications
+      ? users.filter((u) => !u.externalVerified || !u.idVerified || u.phoneVerified)
+      : [];
+
     return {
+      actorRole: actor.role,
+      permissions,
+      users,
+      verificationQueue,
       reports: repRes.rows.map((r) => ({
         id: r.id,
         reporterId: r.reporter_id,
@@ -2352,7 +2448,7 @@ export const postgresStore = {
         reason: log.reason,
         metadata: log.metadata ?? {},
         createdAt: new Date(log.created_at).toISOString(),
-        actorName: log.actor_name ?? 'Moderator',
+        actorName: log.actor_name ?? 'Staff',
       })) as Array<ModerationAuditLog & { actorName: string }>,
       stats: {
         openReports: Number(statsRes.rows[0]?.open_reports ?? 0),
@@ -2380,6 +2476,7 @@ export const postgresStore = {
         | 'unpromote_listing'
         | 'external_verify'
         | 'external_revoke'
+        | 'review_verification'
         | 'resolve_appeal';
       reportId?: string | null;
       appealId?: string | null;
@@ -2390,7 +2487,22 @@ export const postgresStore = {
     }
   ): Promise<void> {
     const pool = await ensurePostgresReady();
-    const admin = await requireAdminUser(pool, userId);
+    const actionPermissionMap: Record<typeof input.action, Permission> = {
+      remove_listing: 'listings.moderate',
+      restore_listing: 'listings.moderate',
+      approve_listing: 'listings.moderate',
+      suspend_account: 'users.suspend',
+      unsuspend_account: 'users.suspend',
+      resolve_report: 'reports.manage',
+      dismiss_report: 'reports.manage',
+      promote_listing: 'promotions.manage',
+      unpromote_listing: 'promotions.manage',
+      external_verify: 'verification.grant',
+      external_revoke: 'verification.grant',
+      review_verification: 'verification.review',
+      resolve_appeal: 'appeals.manage',
+    };
+    const admin = await requirePermissionUser(pool, userId, actionPermissionMap[input.action]);
 
     if (
       (input.action === 'remove_listing' ||
@@ -2401,12 +2513,12 @@ export const postgresStore = {
       const nextStatus = input.action === 'remove_listing' ? 'removed' : 'active';
       const res = await pool.query(
         `update public.listings
-         set status = $2,
-             moderation_note = case when $3 then null else moderation_note end,
-             renewed_at = case when $2 = 'active' then now() else renewed_at end,
+         set status = $2::text,
+             moderation_note = case when $3::boolean then null else moderation_note end,
+             renewed_at = case when $4::text = 'active' then now() else renewed_at end,
              updated_at = now()
-         where id = $1 returning *`,
-        [input.targetListingId, nextStatus, input.action === 'approve_listing']
+         where id = $1::text returning *`,
+        [input.targetListingId, nextStatus, input.action === 'approve_listing', nextStatus]
       );
       if (res.rowCount === 0) throw new AppError('Target listing not found.', 404);
       if (nextStatus === 'active') {
@@ -2418,6 +2530,17 @@ export const postgresStore = {
       (input.action === 'external_verify' || input.action === 'external_revoke') &&
       input.targetUserId
     ) {
+      if (input.targetUserId === admin.id) {
+        throw new AppError('Administrators cannot modify their own verification badges.', 403);
+      }
+      const uRes = await pool.query<{ id: string; role: string }>(
+        'select id, role from public.profiles where id = $1::text limit 1',
+        [input.targetUserId]
+      );
+      if (!uRes.rows[0]) throw new AppError('Target user not found.', 404);
+      if (!canActOnTargetRole(admin.role, normalizeRole(uRes.rows[0].role))) {
+        throw new AppError('Cannot act on an account with equal or higher privilege.', 403);
+      }
       await this.setExternalVerificationStatus({
         userId: input.targetUserId,
         verified: input.action === 'external_verify',
@@ -2427,25 +2550,65 @@ export const postgresStore = {
       return;
     }
 
+    if (input.action === 'review_verification' && input.targetUserId) {
+      const uRes = await pool.query(
+        'select id, phone_verified, email_verified, id_verified, external_verified from public.profiles where id = $1::text limit 1',
+        [input.targetUserId]
+      );
+      const tu = uRes.rows[0];
+      if (!tu) throw new AppError('Target user not found.', 404);
+      await pool.query(
+        `insert into public.moderation_audit_logs (
+          id, actor_id, action, target_user_id, reason, metadata
+        ) values ($1::text, $2::text, 'verification_reviewed', $3::text, $4::text, $5::jsonb)`,
+        [
+          `aud-${crypto.randomUUID().slice(0, 8)}`,
+          admin.id,
+          tu.id,
+          input.reason.trim(),
+          JSON.stringify({
+            phoneVerified: Boolean(tu.phone_verified),
+            emailVerified: Boolean(tu.email_verified),
+            idVerified: Boolean(tu.id_verified),
+            externalVerified: Boolean(tu.external_verified),
+          }),
+        ]
+      );
+      return;
+    }
+
     if (input.action === 'resolve_appeal' && input.appealId) {
-      const aRes = await pool.query('select * from public.moderation_appeals where id = $1', [
+      const aRes = await pool.query('select * from public.moderation_appeals where id = $1::text', [
         input.appealId,
       ]);
       const appeal = aRes.rows[0];
       if (!appeal) throw new AppError('Appeal not found.', 404);
       const decision = input.appealDecision ?? 'approved';
       await pool.query(
-        'update public.moderation_appeals set status = $2, admin_note = $3, updated_at = now() where id = $1',
+        'update public.moderation_appeals set status = $2::text, admin_note = $3::text, updated_at = now() where id = $1::text',
         [appeal.id, decision, input.reason]
       );
       if (decision === 'approved') {
-        await pool.query(
-          'update public.profiles set is_suspended = false, suspension_reason = null, updated_at = now() where id = $1',
+        const uRes = await pool.query<{ id: string; role: string; is_suspended: boolean }>(
+          'select id, role, is_suspended from public.profiles where id = $1::text limit 1',
           [appeal.user_id]
         );
+        const tu = uRes.rows[0];
+        if (tu && tu.is_suspended) {
+          if (tu.id === admin.id) {
+            throw new AppError('Administrators cannot unsuspend their own account.', 403);
+          }
+          if (!canActOnTargetRole(admin.role, normalizeRole(tu.role))) {
+            throw new AppError('Cannot act on an account with equal or higher privilege.', 403);
+          }
+          await pool.query(
+            'update public.profiles set is_suspended = false, suspension_reason = null, updated_at = now() where id = $1::text',
+            [appeal.user_id]
+          );
+        }
         if (appeal.listing_id) {
           await pool.query(
-            `update public.listings set status = 'active', moderation_note = null, updated_at = now() where id = $1`,
+            `update public.listings set status = 'active', moderation_note = null, updated_at = now() where id = $1::text`,
             [appeal.listing_id]
           );
         }
@@ -2456,29 +2619,52 @@ export const postgresStore = {
       const promoted = input.action === 'promote_listing';
       const until = promoted ? new Date(Date.now() + 7 * 86_400_000).toISOString() : null;
       const res = await pool.query(
-        'update public.listings set is_promoted = $2, promoted_until = $3, updated_at = now() where id = $1',
+        'update public.listings set is_promoted = $2::boolean, promoted_until = $3::timestamptz, updated_at = now() where id = $1::text',
         [input.targetListingId, promoted, until]
       );
       if (res.rowCount === 0) throw new AppError('Target listing not found.', 404);
     }
 
     if ((input.action === 'suspend_account' || input.action === 'unsuspend_account') && input.targetUserId) {
-      const uRes = await pool.query('select is_admin from public.profiles where id = $1', [
-        input.targetUserId,
-      ]);
+      if (input.targetUserId === admin.id) {
+        throw new AppError('Administrators cannot suspend or unsuspend themselves.', 403);
+      }
+      const uRes = await pool.query<{ id: string; role: string }>(
+        'select id, role from public.profiles where id = $1::text limit 1',
+        [input.targetUserId]
+      );
       if (!uRes.rows[0]) throw new AppError('Target user not found.', 404);
-      if (uRes.rows[0].is_admin) throw new AppError('Cannot suspend another administrator.', 400);
+      const targetRole = normalizeRole(uRes.rows[0].role);
+      if (!canActOnTargetRole(admin.role, targetRole)) {
+        throw new AppError(
+          'Cannot suspend or modify an account with equal or higher administrative privilege.',
+          403
+        );
+      }
       const suspend = input.action === 'suspend_account';
+      if (targetRole === 'SUPER_ADMIN' && suspend) {
+        const cntRes = await pool.query<{ c: number }>(
+          "select count(*)::int as c from public.profiles where role = 'SUPER_ADMIN' and is_suspended = false"
+        );
+        if ((cntRes.rows[0]?.c ?? 0) <= 1) {
+          throw new AppError('Cannot suspend the final active Super Admin.', 409);
+        }
+      }
       await pool.query(
-        'update public.profiles set is_suspended = $2, suspension_reason = $3, updated_at = now() where id = $1',
-        [input.targetUserId, suspend, suspend ? input.reason : null]
+        `update public.profiles
+         set is_suspended = $2::boolean,
+             suspension_reason = $3::text,
+             token_version = case when $4::boolean then coalesce(token_version, 1) + 1 else token_version end,
+             updated_at = now()
+         where id = $1::text`,
+        [input.targetUserId, suspend, suspend ? input.reason : null, suspend]
       );
     }
 
     if (input.reportId) {
       await pool.query(
-        `update public.reports set status = $2, reviewed_by = $3, resolution_note = $4, updated_at = now()
-         where id = $1`,
+        `update public.reports set status = $2::text, reviewed_by = $3::text, resolution_note = $4::text, updated_at = now()
+         where id = $1::text`,
         [
           input.reportId,
           input.action === 'dismiss_report' ? 'dismissed' : 'resolved',
@@ -2490,8 +2676,8 @@ export const postgresStore = {
 
     await pool.query(
       `insert into public.moderation_audit_logs (
-        id, actor_id, action, target_listing_id, target_user_id, report_id, reason
-      ) values ($1,$2,$3,$4,$5,$6,$7)`,
+        id, actor_id, action, target_listing_id, target_user_id, report_id, reason, metadata
+      ) values ($1::text,$2::text,$3::text,$4::text,$5::text,$6::text,$7::text,$8::jsonb)`,
       [
         `aud-${crypto.randomUUID().slice(0, 8)}`,
         admin.id,
@@ -2500,8 +2686,205 @@ export const postgresStore = {
         input.targetUserId ?? null,
         input.reportId ?? null,
         input.reason.trim(),
+        JSON.stringify({ actorRole: admin.role }),
       ]
     );
+  },
+
+  async getSystemSettings(userId: string | null): Promise<SystemSettingsConfig> {
+    const pool = await ensurePostgresReady();
+    await requirePermissionUser(pool, userId, 'settings.manage');
+    const { rows } = await pool.query<{ key: string; value: string }>(
+      "select key, value from public.system_settings where key in ('setting_max_sponsored_slots', 'setting_require_phone_high_risk', 'setting_maintenance_banner')"
+    );
+    const map = new Map(rows.map((r) => [r.key, r.value]));
+    return {
+      maxSponsoredSlots: Number(map.get('setting_max_sponsored_slots') ?? '2'),
+      requirePhoneForHighRisk: map.get('setting_require_phone_high_risk') !== 'false',
+      maintenanceBanner: map.get('setting_maintenance_banner') ?? '',
+    };
+  },
+
+  async updateSystemSettings(
+    userId: string | null,
+    input: Partial<SystemSettingsConfig> & { reason: string }
+  ): Promise<SystemSettingsConfig> {
+    const pool = await ensurePostgresReady();
+    const actor = await requirePermissionUser(pool, userId, 'settings.manage');
+    const current = await this.getSystemSettings(userId);
+    const next: SystemSettingsConfig = {
+      maxSponsoredSlots:
+        typeof input.maxSponsoredSlots === 'number' && input.maxSponsoredSlots >= 0
+          ? Math.min(input.maxSponsoredSlots, 6)
+          : current.maxSponsoredSlots,
+      requirePhoneForHighRisk:
+        input.requirePhoneForHighRisk !== undefined
+          ? input.requirePhoneForHighRisk
+          : current.requirePhoneForHighRisk,
+      maintenanceBanner:
+        input.maintenanceBanner !== undefined ? input.maintenanceBanner : current.maintenanceBanner,
+    };
+
+    const now = new Date().toISOString();
+    const pairs: Array<[string, string]> = [
+      ['setting_max_sponsored_slots', String(next.maxSponsoredSlots)],
+      ['setting_require_phone_high_risk', String(next.requirePhoneForHighRisk)],
+      ['setting_maintenance_banner', next.maintenanceBanner],
+    ];
+    for (const [k, v] of pairs) {
+      await pool.query(
+        `insert into public.system_settings (key, value, updated_at)
+         values ($1::text, $2::text, $3::timestamptz)
+         on conflict (key) do update set value = excluded.value, updated_at = excluded.updated_at`,
+        [k, v, now]
+      );
+    }
+
+    await pool.query(
+      `insert into public.moderation_audit_logs (
+        id, actor_id, action, reason, metadata, created_at
+      ) values ($1::text, $2::text, 'settings_updated', $3::text, $4::jsonb, $5::timestamptz)`,
+      [
+        `aud-${crypto.randomUUID().slice(0, 8)}`,
+        actor.id,
+        input.reason.trim(),
+        JSON.stringify(next),
+        now,
+      ]
+    );
+    return next;
+  },
+
+  async getAdministratorsState(userId: string | null) {
+    const pool = await ensurePostgresReady();
+    await requirePermissionUser(pool, userId, 'admins.manage');
+
+    const [adminRes, candRes, audRes, settings] = await Promise.all([
+      pool.query(
+        "select * from public.profiles where role <> 'USER' order by created_at asc"
+      ),
+      pool.query(
+        "select * from public.profiles where role = 'USER' and is_suspended = false order by created_at desc"
+      ),
+      pool.query(
+        'select * from public.moderation_audit_logs order by created_at desc limit 200'
+      ),
+      this.getSystemSettings(userId),
+    ]);
+
+    const logs = audRes.rows.map((log) => ({
+      id: log.id,
+      actorId: log.actor_id,
+      action: log.action,
+      targetListingId: log.target_listing_id,
+      targetUserId: log.target_user_id,
+      reportId: log.report_id,
+      reason: log.reason,
+      metadata: log.metadata ?? {},
+      createdAt: new Date(log.created_at).toISOString(),
+    })) as ModerationAuditLog[];
+
+    return {
+      administrators: adminRes.rows.map((r) => {
+        const summary = mapAdminUserSummary(r);
+        return {
+          ...summary,
+          recentActions: logs.filter((l) => l.actorId === summary.id).slice(0, 5),
+        };
+      }),
+      candidateUsers: candRes.rows.map(mapAdminUserSummary),
+      settings,
+    };
+  },
+
+  async changeUserRole(
+    actorId: string | null,
+    input: {
+      targetUserId: string;
+      newRole: UserRole;
+      confirmed: boolean;
+      reason: string;
+    }
+  ): Promise<AdminUserSummary> {
+    const pool = await ensurePostgresReady();
+    const actor = await requirePermissionUser(pool, actorId, 'admins.manage');
+
+    if (!input.confirmed) {
+      throw new AppError('Explicit confirmation is required to change an administrative role.', 400);
+    }
+    if (input.reason.trim().length < 5) {
+      throw new AppError('Provide a detailed audit reason (minimum 5 characters).', 400);
+    }
+    if (!isRecentReauthentication(actor.lastReauthenticatedAt)) {
+      throw new AppError(
+        'Recent password re-authentication is required before modifying administrative roles.',
+        403
+      );
+    }
+    if (input.targetUserId === actor.id) {
+      throw new AppError('Administrators cannot change their own role.', 403);
+    }
+
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const tRes = await client.query(
+        'select * from public.profiles where id = $1::text limit 1 for update',
+        [input.targetUserId]
+      );
+      if (!tRes.rows[0]) throw new AppError('Target account not found.', 404);
+
+      const previousRole = normalizeRole(tRes.rows[0].role);
+      const nextRole = normalizeRole(input.newRole);
+      if (!canActOnTargetRole(actor.role, previousRole)) {
+        throw new AppError(
+          'Cannot change the role of an account with equal or higher privilege.',
+          403
+        );
+      }
+
+      if (previousRole === 'SUPER_ADMIN' && nextRole !== 'SUPER_ADMIN') {
+        const cntRes = await client.query<{ c: number }>(
+          "select count(*)::int as c from public.profiles where role = 'SUPER_ADMIN' and is_suspended = false"
+        );
+        if ((cntRes.rows[0]?.c ?? 0) <= 1) {
+          throw new AppError('Cannot demote or remove the final active Super Admin.', 409);
+        }
+      }
+
+      const now = new Date().toISOString();
+      const updated = await client.query(
+        `update public.profiles
+         set role = $1::text,
+             token_version = coalesce(token_version, 1) + 1,
+             updated_at = $2::timestamptz
+         where id = $3::text
+         returning *`,
+        [nextRole, now, input.targetUserId]
+      );
+
+      await client.query(
+        `insert into public.moderation_audit_logs (
+          id, actor_id, action, target_user_id, reason, metadata, created_at
+        ) values ($1::text, $2::text, 'role_changed', $3::text, $4::text, $5::jsonb, $6::timestamptz)`,
+        [
+          `aud-${crypto.randomUUID().slice(0, 8)}`,
+          actor.id,
+          input.targetUserId,
+          input.reason.trim(),
+          JSON.stringify({ previousRole, newRole: nextRole, actorRole: actor.role }),
+          now,
+        ]
+      );
+
+      await client.query('COMMIT');
+      return mapAdminUserSummary(updated.rows[0]);
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw err;
+    } finally {
+      client.release();
+    }
   },
 
   async listBuyerRequests(): Promise<

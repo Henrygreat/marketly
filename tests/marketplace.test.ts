@@ -3,7 +3,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { NextRequest } from 'next/server';
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
+import { GET as adminOverviewGet, POST as adminOverviewPost } from '@/app/api/admin/route';
+import {
+  GET as adminDirectoryGet,
+  POST as adminDirectoryPost,
+} from '@/app/api/admin/administrators/route';
+import { PATCH as adminSettingsPatch } from '@/app/api/admin/settings/route';
+import { POST as reauthPost } from '@/app/api/auth/reauthenticate/route';
 import { POST as externalVerifyPost } from '@/app/api/verification/external/route';
+import { getPermissionsForRole, ROLE_PERMISSIONS } from '@/lib/rbac';
 import { normalizeNigerianPhone, formatNigerianPhoneDisplay } from '@/lib/nigeria';
 import { detectChatScamRisk } from '@/lib/scam-guard';
 import { bootstrapAdminInLocalStore, validateBootstrapEnv } from '@/lib/server/admin-bootstrap';
@@ -26,13 +34,13 @@ function ensureTestAdmin(): string {
   const existingDb: LocalDatabase = fs.existsSync(DB_FILE)
     ? (JSON.parse(fs.readFileSync(DB_FILE, 'utf8')) as LocalDatabase)
     : { ...createInitialSeedDatabase(), adminBootstrapCompletedAt: null };
-  const existing = existingDb.profiles.find((p) => p.isAdmin || p.role === 'ADMIN');
+  const existing = existingDb.profiles.find((p) => p.role !== 'USER');
   if (existing) return existing.id;
 
   const res = bootstrapAdminInLocalStore(existingDb, {
     email: 'moderator.test@marketly.ng',
     password: `Mod-${crypto.randomBytes(12).toString('hex')}`,
-    fullName: 'Test Moderator',
+    fullName: 'Test Super Admin',
     state: 'Lagos',
     city: 'Victoria Island',
   });
@@ -548,23 +556,20 @@ describe('Marketplace Permissions, Offers, Alerts & Moderation', () => {
     };
 
     const result = bootstrapAdminInLocalStore(freshDb, validInput);
-    expect(result.role).toBe('ADMIN');
-    expect(result.isAdmin).toBe(true);
+    expect(result.role).toBe('SUPER_ADMIN');
     expect(result.email).toBe('ops.admin@marketly.ng');
     expect(freshDb.adminBootstrapCompletedAt).toBeTruthy();
 
     const createdProfile = freshDb.profiles[0];
     expect(createdProfile.passwordHash).not.toBe(testSecret);
     expect(verifyPassword(testSecret, createdProfile.passwordHash)).toBe(true);
-    expect(createdProfile.role).toBe('ADMIN');
-    expect(createdProfile.isAdmin).toBe(true);
+    expect(createdProfile.role).toBe('SUPER_ADMIN');
 
     // Persisting to local store allows logging in as the bootstrapped admin
     fs.mkdirSync(path.dirname(DB_FILE), { recursive: true });
     fs.writeFileSync(DB_FILE, JSON.stringify(freshDb, null, 2), 'utf8');
     const loggedIn = localStore.loginWithCredentials('ops.admin@marketly.ng', testSecret);
-    expect(loggedIn.isAdmin).toBe(true);
-    expect(loggedIn.role).toBe('ADMIN');
+    expect(loggedIn.role).toBe('SUPER_ADMIN');
 
     // Second bootstrap attempt is permanently disabled
     const secondInput = validateBootstrapEnv({
@@ -630,7 +635,7 @@ describe('Marketplace Permissions, Offers, Alerts & Moderation', () => {
     // Demo seed itself never grants admin privileges and uses unique runtime hashes
     const seedA = createInitialSeedDatabase();
     const seedB = createInitialSeedDatabase();
-    expect(seedA.profiles.every((p) => !p.isAdmin && p.role === 'USER')).toBe(true);
+    expect(seedA.profiles.every((p) => p.role === 'USER')).toBe(true);
     expect(seedA.profiles.some((p) => p.email === 'admin@marketly.ng')).toBe(false);
     expect(seedA.profiles[0].passwordHash).not.toBe(seedB.profiles[0].passwordHash);
   });
@@ -640,8 +645,7 @@ describe('Marketplace Permissions, Offers, Alerts & Moderation', () => {
       ...createInitialSeedDatabase().profiles[0],
       id: 'user-kemi-admin',
       email: 'admin@marketly.ng',
-      role: 'ADMIN' as const,
-      isAdmin: true,
+      role: 'SUPER_ADMIN' as const,
       tokenVersion: 1,
     };
     const db: LocalDatabase = {
@@ -682,8 +686,7 @@ describe('Marketplace Permissions, Offers, Alerts & Moderation', () => {
     const updatedProfile = db.profiles.find((p) => p.id === 'user-kemi-admin');
     expect(updatedProfile?.email).toBe('founder@marketly.ng');
     expect(updatedProfile?.fullName).toBe('Founder Admin');
-    expect(updatedProfile?.isAdmin).toBe(true);
-    expect(updatedProfile?.role).toBe('ADMIN');
+    expect(updatedProfile?.role).toBe('SUPER_ADMIN');
     expect(db.moderationAuditLogs[0]?.action).toBe('security_admin_recovery');
 
     // Prior session tokens issued before reset are immediately invalidated
@@ -697,12 +700,406 @@ describe('Marketplace Permissions, Offers, Alerts & Moderation', () => {
 
     // Genuine admin logs in with new password and fresh session claims pass validation
     const freshAdmin = localStore.loginWithCredentials('founder@marketly.ng', newAdminSecret);
-    expect(freshAdmin.isAdmin).toBe(true);
-    expect(freshAdmin.role).toBe('ADMIN');
+    expect(freshAdmin.role).toBe('SUPER_ADMIN');
     const newClaims = localStore.issueSessionClaims(freshAdmin.id);
     expect(localStore.validateSessionClaims(freshAdmin.id, newClaims.tokenVersion, newClaims.epoch)).toBe(
       true
     );
+  });
+
+  it('enforces granular RBAC permissions for USER, SUPPORT, VERIFICATION_OFFICER, MODERATOR, and SUPER_ADMIN including self/hierarchy/reauth guards', () => {
+    const superPass = `Super-${crypto.randomBytes(12).toString('hex')}!9`;
+    const db: LocalDatabase = {
+      ...createInitialSeedDatabase(),
+      adminBootstrapCompletedAt: null,
+    };
+    const superBoot = bootstrapAdminInLocalStore(db, {
+      email: 'super@marketly.ng',
+      password: superPass,
+      fullName: 'Primary Super Admin',
+      state: 'Lagos',
+      city: 'Victoria Island',
+    });
+
+    const mkStaff = (id: string, email: string, role: 'SUPPORT' | 'VERIFICATION_OFFICER' | 'MODERATOR' | 'SUPER_ADMIN') => {
+      db.profiles.push({
+        ...createInitialSeedDatabase().profiles[0],
+        id,
+        fullName: `Staff ${role}`,
+        email,
+        phoneE164: null,
+        businessName: null,
+        businessSlug: null,
+        role,
+        isSuspended: false,
+        lastLoginAt: null,
+        lastReauthenticatedAt: null,
+        mfaEnabled: false,
+        tokenVersion: 1,
+      });
+    };
+
+    mkStaff('staff-support', 'support@marketly.ng', 'SUPPORT');
+    mkStaff('staff-verify', 'verify@marketly.ng', 'VERIFICATION_OFFICER');
+    mkStaff('staff-mod', 'mod@marketly.ng', 'MODERATOR');
+    mkStaff('staff-super-2', 'super2@marketly.ng', 'SUPER_ADMIN');
+
+    fs.mkdirSync(path.dirname(DB_FILE), { recursive: true });
+    fs.writeFileSync(DB_FILE, JSON.stringify(db, null, 2), 'utf8');
+
+    // Sanity check role matrix
+    expect(getPermissionsForRole('USER')).toEqual([]);
+    expect(ROLE_PERMISSIONS.SUPPORT).toEqual(['users.view']);
+
+    // 1. Ordinary USER blocked from all admin functions
+    expect(() => localStore.getAdminModerationState('user-funke')).toThrow(AppError);
+    expect(() =>
+      localStore.performAdminAction('user-funke', {
+        action: 'remove_listing',
+        targetListingId: 'lst-iphone-14-pro',
+        reason: 'Unauthorized try',
+      })
+    ).toThrow(AppError);
+    expect(() => localStore.getAdministratorsState('user-funke')).toThrow(AppError);
+
+    // 2. SUPPORT: can view users/overview, receives empty auditLogs/verificationQueue, cannot mutate
+    const supportState = localStore.getAdminModerationState('staff-support');
+    expect(supportState.users.length).toBeGreaterThan(0);
+    expect(supportState.auditLogs).toEqual([]);
+    expect(supportState.verificationQueue).toEqual([]);
+    for (const action of [
+      'suspend_account',
+      'external_verify',
+      'review_verification',
+      'remove_listing',
+      'dismiss_report',
+      'resolve_appeal',
+      'promote_listing',
+    ] as const) {
+      expect(() =>
+        localStore.performAdminAction('staff-support', {
+          action,
+          targetUserId: 'user-funke',
+          targetListingId: 'lst-iphone-14-pro',
+          reason: 'Support cannot mutate',
+        })
+      ).toThrow(AppError);
+    }
+    expect(() => localStore.getAdministratorsState('staff-support')).toThrow(AppError);
+    expect(() => localStore.getSystemSettings('staff-support')).toThrow(AppError);
+
+    // 3. VERIFICATION_OFFICER: can review verification queue, grant/revoke verification badges, view audit logs; cannot suspend or moderate listings
+    const verState = localStore.getAdminModerationState('staff-verify');
+    expect(verState.verificationQueue.length).toBeGreaterThan(0);
+    localStore.performAdminAction('staff-verify', {
+      action: 'review_verification',
+      targetUserId: 'user-funke',
+      reason: 'Reviewed submitted KYC details',
+    });
+    localStore.performAdminAction('staff-verify', {
+      action: 'external_verify',
+      targetUserId: 'user-funke',
+      reason: 'Verified identity documents',
+    });
+    expect(localStore.getProfile('user-funke')?.externalVerified).toBe(true);
+    expect(localStore.getAdminModerationState('staff-verify').auditLogs.length).toBeGreaterThanOrEqual(
+      2
+    );
+    expect(() =>
+      localStore.performAdminAction('staff-verify', {
+        action: 'suspend_account',
+        targetUserId: 'user-funke',
+        reason: 'Not allowed for verification officer',
+      })
+    ).toThrow(AppError);
+    expect(() =>
+      localStore.performAdminAction('staff-verify', {
+        action: 'remove_listing',
+        targetListingId: 'lst-iphone-14-pro',
+        reason: 'Not allowed for verification officer',
+      })
+    ).toThrow(AppError);
+    expect(() => localStore.getAdministratorsState('staff-verify')).toThrow(AppError);
+
+    // 4. MODERATOR: manages listings, promotions, reports, appeals, ordinary-user suspensions; blocked from verification grants, admins, settings, and equal/higher staff
+    localStore.performAdminAction('staff-mod', {
+      action: 'promote_listing',
+      targetListingId: 'lst-macbook-pro-m2',
+      reason: 'Verified storefront promotion',
+    });
+    localStore.performAdminAction('staff-mod', {
+      action: 'suspend_account',
+      targetUserId: 'user-amina',
+      reason: 'Moderator suspends ordinary USER',
+    });
+    expect(localStore.getProfile('user-amina')?.isSuspended).toBe(true);
+    // Moderator cannot suspend equal (MODERATOR) or higher (SUPER_ADMIN) or self
+    expect(() =>
+      localStore.performAdminAction('staff-mod', {
+        action: 'suspend_account',
+        targetUserId: 'staff-mod',
+        reason: 'Self suspension forbidden',
+      })
+    ).toThrow(AppError);
+    expect(() =>
+      localStore.performAdminAction('staff-mod', {
+        action: 'suspend_account',
+        targetUserId: superBoot.id,
+        reason: 'Higher privilege suspension forbidden',
+      })
+    ).toThrow(AppError);
+    // Moderator cannot verify badges or manage admins/settings
+    expect(() =>
+      localStore.performAdminAction('staff-mod', {
+        action: 'external_revoke',
+        targetUserId: 'user-funke',
+        reason: 'Missing verification.grant permission',
+      })
+    ).toThrow(AppError);
+    expect(() => localStore.getAdministratorsState('staff-mod')).toThrow(AppError);
+    expect(() => localStore.getSystemSettings('staff-mod')).toThrow(AppError);
+
+    // 5. SUPER_ADMIN role management requires confirmation, reason, recent password re-authentication, and blocks self/equal/final-Super-Admin
+    expect(() =>
+      localStore.changeUserRole(superBoot.id, {
+        targetUserId: 'user-chinedu',
+        newRole: 'SUPPORT',
+        confirmed: true,
+        reason: 'Promote without recent password check',
+      })
+    ).toThrow(/re-authentication/i);
+
+    localStore.reauthenticateUser(superBoot.id, superPass);
+
+    // Cannot change own role
+    expect(() =>
+      localStore.changeUserRole(superBoot.id, {
+        targetUserId: superBoot.id,
+        newRole: 'USER',
+        confirmed: true,
+        reason: 'Self demotion forbidden',
+      })
+    ).toThrow(/own role/i);
+
+    // Cannot act on equal-privilege SUPER_ADMIN
+    expect(() =>
+      localStore.changeUserRole(superBoot.id, {
+        targetUserId: 'staff-super-2',
+        newRole: 'MODERATOR',
+        confirmed: true,
+        reason: 'Equal privilege modification forbidden',
+      })
+    ).toThrow(/equal or higher/i);
+
+    // Valid promotion recorded in audit log & bumps target tokenVersion
+    const beforeClaims = localStore.issueSessionClaims('user-chinedu');
+    const promoted = localStore.changeUserRole(superBoot.id, {
+      targetUserId: 'user-chinedu',
+      newRole: 'VERIFICATION_OFFICER',
+      confirmed: true,
+      reason: 'Assigned trusted KYC verification duties',
+    });
+    expect(promoted.role).toBe('VERIFICATION_OFFICER');
+    expect(
+      localStore.validateSessionClaims('user-chinedu', beforeClaims.tokenVersion, beforeClaims.epoch)
+    ).toBe(false);
+
+    // Super Admin settings management + audit log entry
+    const updatedSettings = localStore.updateSystemSettings(superBoot.id, {
+      maxSponsoredSlots: 3,
+      maintenanceBanner: 'Scheduled maintenance at midnight WAT.',
+      reason: 'Updated sponsored slot cap',
+    });
+    expect(updatedSettings.maxSponsoredSlots).toBe(3);
+
+    const adminState = localStore.getAdministratorsState(superBoot.id);
+    expect(adminState.administrators.some((a) => a.id === 'user-chinedu')).toBe(true);
+    const logs = localStore.getAdminModerationState(superBoot.id).auditLogs;
+    expect(logs.some((l) => l.action === 'role_changed')).toBe(true);
+    expect(logs.some((l) => l.action === 'settings_updated')).toBe(true);
+  });
+
+  it('rejects HTTP calls without server permissions across admin/administrators/settings routes and enforces re-auth on HTTP', async () => {
+    const db = createInitialSeedDatabase();
+    const superPass = `ApiSuper-${crypto.randomBytes(12).toString('hex')}!9`;
+    const superBoot = bootstrapAdminInLocalStore(db, {
+      email: 'api.super@marketly.ng',
+      password: superPass,
+      fullName: 'API Super Admin',
+      state: 'Lagos',
+      city: 'Victoria Island',
+    });
+    db.profiles.push(
+      {
+        ...db.profiles[0],
+        id: 'api-support',
+        email: 'api.support@marketly.ng',
+        phoneE164: null,
+        businessName: null,
+        businessSlug: null,
+        role: 'SUPPORT',
+      },
+      {
+        ...db.profiles[0],
+        id: 'api-mod',
+        email: 'api.mod@marketly.ng',
+        phoneE164: null,
+        businessName: null,
+        businessSlug: null,
+        role: 'MODERATOR',
+      }
+    );
+    fs.mkdirSync(path.dirname(DB_FILE), { recursive: true });
+    fs.writeFileSync(DB_FILE, JSON.stringify(db, null, 2), 'utf8');
+
+    const cookieFor = (uid: string) => {
+      const claims = localStore.issueSessionClaims(uid);
+      return `marketly_session=${signSessionToken(uid, claims)}`;
+    };
+
+    // Unauthenticated requests return 401
+    expect((await adminOverviewGet(new NextRequest('http://localhost:3007/api/admin'))).status).toBe(401);
+    expect(
+      (await adminDirectoryGet(new NextRequest('http://localhost:3007/api/admin/administrators'))).status
+    ).toBe(401);
+
+    // Ordinary USER gets 403 on all admin routes
+    const userCookie = cookieFor('user-funke');
+    expect(
+      (
+        await adminOverviewGet(
+          new NextRequest('http://localhost:3007/api/admin', { headers: { Cookie: userCookie } })
+        )
+      ).status
+    ).toBe(403);
+    expect(
+      (
+        await adminDirectoryGet(
+          new NextRequest('http://localhost:3007/api/admin/administrators', {
+            headers: { Cookie: userCookie },
+          })
+        )
+      ).status
+    ).toBe(403);
+
+    // SUPPORT gets 200 on GET /api/admin (users.view), but 403 on mutations and admins/settings
+    const supportCookie = cookieFor('api-support');
+    expect(
+      (
+        await adminOverviewGet(
+          new NextRequest('http://localhost:3007/api/admin', { headers: { Cookie: supportCookie } })
+        )
+      ).status
+    ).toBe(200);
+    expect(
+      (
+        await adminOverviewPost(
+          new NextRequest('http://localhost:3007/api/admin', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Cookie: supportCookie },
+            body: JSON.stringify({
+              action: 'remove_listing',
+              targetListingId: 'lst-iphone-14-pro',
+              reason: 'Support unauthorized',
+            }),
+          })
+        )
+      ).status
+    ).toBe(403);
+
+    // MODERATOR gets 200 on moderation POST, but 403 on verification_grant, admins directory, and settings
+    const modCookie = cookieFor('api-mod');
+    expect(
+      (
+        await adminOverviewPost(
+          new NextRequest('http://localhost:3007/api/admin', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Cookie: modCookie },
+            body: JSON.stringify({
+              action: 'external_verify',
+              targetUserId: 'user-funke',
+              reason: 'Moderator unauthorized verify',
+            }),
+          })
+        )
+      ).status
+    ).toBe(403);
+    expect(
+      (
+        await adminSettingsPatch(
+          new NextRequest('http://localhost:3007/api/admin/settings', {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json', Cookie: modCookie },
+            body: JSON.stringify({ maxSponsoredSlots: 1, reason: 'Unauthorized' }),
+          })
+        )
+      ).status
+    ).toBe(403);
+    expect(
+      (
+        await adminDirectoryGet(
+          new NextRequest('http://localhost:3007/api/admin/administrators', {
+            headers: { Cookie: modCookie },
+          })
+        )
+      ).status
+    ).toBe(403);
+
+    // SUPER_ADMIN succeeds on settings, fails role change until POST /api/auth/reauthenticate runs
+    const superCookie = cookieFor(superBoot.id);
+    expect(
+      (
+        await adminSettingsPatch(
+          new NextRequest('http://localhost:3007/api/admin/settings', {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json', Cookie: superCookie },
+            body: JSON.stringify({ maxSponsoredSlots: 3, reason: 'Super Admin adjustment' }),
+          })
+        )
+      ).status
+    ).toBe(200);
+
+    const rolePayload = JSON.stringify({
+      targetUserId: 'user-chinedu',
+      newRole: 'SUPPORT',
+      confirmed: true,
+      reason: 'Onboarding support specialist',
+    });
+    expect(
+      (
+        await adminDirectoryPost(
+          new NextRequest('http://localhost:3007/api/admin/administrators', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Cookie: superCookie },
+            body: rolePayload,
+          })
+        )
+      ).status
+    ).toBe(403);
+
+    expect(
+      (
+        await reauthPost(
+          new NextRequest('http://localhost:3007/api/auth/reauthenticate', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Cookie: superCookie },
+            body: JSON.stringify({ password: superPass }),
+          })
+        )
+      ).status
+    ).toBe(200);
+
+    expect(
+      (
+        await adminDirectoryPost(
+          new NextRequest('http://localhost:3007/api/admin/administrators', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Cookie: superCookie },
+            body: rolePayload,
+          })
+        )
+      ).status
+    ).toBe(200);
   });
 
   it('passes automated working-tree secret scan with zero findings', () => {

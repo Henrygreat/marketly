@@ -10,14 +10,19 @@ import {
   ShieldCheck,
   Sparkles,
   Trash2,
+  Users,
   UserX,
 } from 'lucide-react';
 import { formatNaira, formatRelativeTime } from '@/lib/format';
+import { getRoleLabel } from '@/lib/rbac';
 import type {
+  AdminUserSummary,
   Listing,
   ModerationAppeal,
   ModerationAuditLog,
   ModerationReport,
+  Permission,
+  UserRole,
 } from '@/lib/types';
 import { useAuth } from '@/components/AuthProvider';
 
@@ -38,6 +43,10 @@ type HydratedAudit = ModerationAuditLog & {
 
 export default function AdminModerationPage() {
   const { user, loading: authLoading } = useAuth();
+  const [actorRole, setActorRole] = useState<UserRole>('USER');
+  const [permissions, setPermissions] = useState<Permission[]>([]);
+  const [users, setUsers] = useState<AdminUserSummary[]>([]);
+  const [verificationQueue, setVerificationQueue] = useState<AdminUserSummary[]>([]);
   const [reports, setReports] = useState<HydratedReport[]>([]);
   const [pendingListings, setPendingListings] = useState<HydratedPendingListing[]>([]);
   const [appeals, setAppeals] = useState<ModerationAppeal[]>([]);
@@ -52,26 +61,51 @@ export default function AdminModerationPage() {
   });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [reasonNote, setReasonNote] = useState('Confirmed policy review.');
+
+  const can = useCallback(
+    (perm: Permission) => permissions.includes(perm),
+    [permissions]
+  );
+
+  const applyResponseData = useCallback((data: Record<string, unknown>) => {
+    setActorRole((data.actorRole as UserRole) ?? 'USER');
+    setPermissions((data.permissions as Permission[]) ?? []);
+    setUsers((data.users as AdminUserSummary[]) ?? []);
+    setVerificationQueue((data.verificationQueue as AdminUserSummary[]) ?? []);
+    setReports((data.reports as HydratedReport[]) ?? []);
+    setPendingListings((data.pendingListings as HydratedPendingListing[]) ?? []);
+    setAppeals((data.appeals as ModerationAppeal[]) ?? []);
+    setAuditLogs((data.auditLogs as HydratedAudit[]) ?? []);
+    if (data.stats) {
+      setStats(
+        data.stats as {
+          openReports: number;
+          pendingReviews: number;
+          openAppeals: number;
+          totalListings: number;
+          removedListings: number;
+          suspendedAccounts: number;
+        }
+      );
+    }
+  }, []);
 
   const loadModeration = useCallback(async () => {
     setLoading(true);
     try {
       const res = await fetch('/api/admin', { cache: 'no-store' });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Moderator access required.');
-      setReports(data.reports ?? []);
-      setPendingListings(data.pendingListings ?? []);
-      setAppeals(data.appeals ?? []);
-      setAuditLogs(data.auditLogs ?? []);
-      setStats(data.stats);
+      if (!res.ok) throw new Error(data.error || 'Administrative access required.');
+      applyResponseData(data);
       setError(null);
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Unable to load moderation dashboard.');
+      setError(e instanceof Error ? e.message : 'Unable to load administration console.');
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [applyResponseData]);
 
   useEffect(() => {
     if (!authLoading) loadModeration();
@@ -90,6 +124,7 @@ export default function AdminModerationPage() {
       | 'unpromote_listing'
       | 'external_verify'
       | 'external_revoke'
+      | 'review_verification'
       | 'resolve_appeal';
     reportId?: string | null;
     appealId?: string | null;
@@ -97,24 +132,21 @@ export default function AdminModerationPage() {
     targetListingId?: string | null;
     targetUserId?: string | null;
   }) {
+    setActionError(null);
     const res = await fetch('/api/admin', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         ...payload,
-        reason: reasonNote.trim() || 'Moderator action taken',
+        reason: reasonNote.trim() || 'Administrative action taken',
       }),
     });
     const data = await res.json();
     if (!res.ok) {
-      setError(data.error || 'Moderation action failed.');
+      setActionError(data.error || 'Administrative action failed.');
       return;
     }
-    setReports(data.reports ?? []);
-    setPendingListings(data.pendingListings ?? []);
-    setAppeals(data.appeals ?? []);
-    setAuditLogs(data.auditLogs ?? []);
-    setStats(data.stats);
+    applyResponseData(data);
   }
 
   if (loading || authLoading) {
@@ -125,7 +157,7 @@ export default function AdminModerationPage() {
     return (
       <div className="mx-auto max-w-lg rounded-3xl border border-red-200 bg-white p-6 text-center shadow-card">
         <ShieldAlert className="mx-auto h-10 w-10 text-red-600" />
-        <h1 className="mt-3 font-display text-xl font-bold text-ink">Moderator Access Only</h1>
+        <h1 className="mt-3 font-display text-xl font-bold text-ink">Staff Access Only</h1>
         <p className="mt-1 text-sm text-red-700">{error}</p>
         <Link
           href="/account?next=/admin"
@@ -139,14 +171,38 @@ export default function AdminModerationPage() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="font-display text-2xl font-bold text-ink sm:text-3xl">
-          Trust &amp; Moderation Dashboard
-        </h1>
-        <p className="text-sm text-ink-muted">
-          Review flagged listings, price anomalies, reports, appeals, and the audit trail.
-        </p>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <div className="flex items-center gap-2">
+            <h1 className="font-display text-2xl font-bold text-ink sm:text-3xl">
+              Trust, Moderation &amp; Operations Console
+            </h1>
+            <span className="rounded-full bg-brand-50 px-3 py-0.5 text-xs font-bold text-brand-800 ring-1 ring-brand-200">
+              {getRoleLabel(actorRole)}
+            </span>
+          </div>
+          <p className="mt-1 text-sm text-ink-muted">
+            Role-based access enforced server-side across users, verification, listings, reports, and
+            appeals.
+          </p>
+        </div>
+
+        {can('admins.manage') && (
+          <Link
+            href="/admin/administrators"
+            className="inline-flex h-10 items-center gap-2 rounded-xl bg-ink px-4 text-xs font-semibold text-white hover:opacity-90"
+          >
+            <Users className="h-4 w-4" />
+            Manage Administrators &amp; Settings
+          </Link>
+        )}
       </div>
+
+      {actionError && (
+        <div className="rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-semibold text-red-800">
+          {actionError}
+        </div>
+      )}
 
       {/* Stats */}
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
@@ -179,7 +235,7 @@ export default function AdminModerationPage() {
       {/* Audit Reason Input */}
       <div className="rounded-2xl border border-surface-border bg-white p-4 shadow-card">
         <label className="mb-1 block text-xs font-bold text-ink">
-          Moderation Reason (logged in audit trail)
+          Action Reason (recorded in audit trail)
         </label>
         <input
           type="text"
@@ -188,6 +244,131 @@ export default function AdminModerationPage() {
           className="h-10 w-full rounded-xl border border-surface-border bg-surface px-3 text-sm"
         />
       </div>
+
+      {/* Verification Review & Badge Granting */}
+      {can('verification.review') && (
+        <section className="space-y-3 rounded-3xl border border-surface-border bg-white p-5 shadow-card">
+          <h2 className="flex items-center gap-2 font-display text-lg font-bold text-ink">
+            <Award className="h-5 w-5 text-brand-600" />
+            Verification Review Queue ({verificationQueue.length})
+          </h2>
+          <div className="space-y-2.5">
+            {verificationQueue.map((u) => (
+              <div
+                key={u.id}
+                className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-surface-border bg-surface p-4 text-xs"
+              >
+                <div>
+                  <p className="text-sm font-bold text-ink">
+                    {u.fullName} ({u.email})
+                  </p>
+                  <p className="text-ink-muted">
+                    {u.city}, {u.state} • Role: {u.role} • Phone:{' '}
+                    {u.phoneVerified ? 'Verified' : 'Unverified'} • Email:{' '}
+                    {u.emailVerified ? 'Verified' : 'Unverified'} • ID:{' '}
+                    {u.idVerified ? 'Verified' : 'Pending'} • Partner:{' '}
+                    {u.externalVerified ? `Verified (${u.externalVerificationRef || 'Active'})` : 'None'}
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => runAction({ action: 'review_verification', targetUserId: u.id })}
+                    className="h-8 rounded-lg border border-surface-border bg-white px-3 font-semibold text-ink"
+                  >
+                    Log Review
+                  </button>
+                  {can('verification.grant') && u.role === 'USER' && !u.externalVerified && (
+                    <button
+                      type="button"
+                      onClick={() => runAction({ action: 'external_verify', targetUserId: u.id })}
+                      className="h-8 rounded-lg bg-brand-600 px-3 font-semibold text-white"
+                    >
+                      Grant Partner Badge
+                    </button>
+                  )}
+                  {can('verification.grant') && u.role === 'USER' && u.externalVerified && (
+                    <button
+                      type="button"
+                      onClick={() => runAction({ action: 'external_revoke', targetUserId: u.id })}
+                      className="h-8 rounded-lg bg-red-600 px-3 font-semibold text-white"
+                    >
+                      Revoke Badge
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* User Directory & Support Assistance */}
+      <section className="space-y-3 rounded-3xl border border-surface-border bg-white p-5 shadow-card">
+        <h2 className="font-display text-lg font-bold text-ink">
+          Marketplace Accounts ({users.length})
+        </h2>
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead>
+              <tr className="border-b border-surface-border text-ink-muted">
+                <th className="py-2 pr-3 font-semibold">User</th>
+                <th className="py-2 pr-3 font-semibold">Role</th>
+                <th className="py-2 pr-3 font-semibold">Location</th>
+                <th className="py-2 pr-3 font-semibold">Status</th>
+                <th className="py-2 pr-3 font-semibold">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-surface-border">
+              {users.map((u) => (
+                <tr key={u.id}>
+                  <td className="py-2.5 pr-3">
+                    <p className="font-semibold text-ink">{u.fullName}</p>
+                    <p className="text-ink-subtle">{u.email}</p>
+                  </td>
+                  <td className="py-2.5 pr-3 font-mono text-[11px]">{u.role}</td>
+                  <td className="py-2.5 pr-3 text-ink-muted">
+                    {u.city}, {u.state}
+                  </td>
+                  <td className="py-2.5 pr-3">
+                    {u.isSuspended ? (
+                      <span className="rounded-full bg-red-50 px-2 py-0.5 font-semibold text-red-700">
+                        Suspended
+                      </span>
+                    ) : (
+                      <span className="rounded-full bg-brand-50 px-2 py-0.5 font-semibold text-brand-700">
+                        Active
+                      </span>
+                    )}
+                  </td>
+                  <td className="py-2.5 pr-3">
+                    {can('users.suspend') && u.role === 'USER' && !u.isSuspended && (
+                      <button
+                        type="button"
+                        onClick={() => runAction({ action: 'suspend_account', targetUserId: u.id })}
+                        className="rounded-lg bg-ink px-2.5 py-1 font-semibold text-white"
+                      >
+                        Suspend
+                      </button>
+                    )}
+                    {can('users.suspend') && u.role === 'USER' && u.isSuspended && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          runAction({ action: 'unsuspend_account', targetUserId: u.id })
+                        }
+                        className="rounded-lg bg-brand-600 px-2.5 py-1 font-semibold text-white"
+                      >
+                        Unsuspend
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
 
       {/* Pending Anomaly Queue */}
       <section className="space-y-3 rounded-3xl border border-surface-border bg-white p-5 shadow-card">
@@ -216,28 +397,30 @@ export default function AdminModerationPage() {
                     <p className="mt-1 font-semibold text-accent-700">{item.moderationNote}</p>
                   )}
                 </div>
-                <div className="flex gap-2">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      runAction({ action: 'approve_listing', targetListingId: item.id })
-                    }
-                    className="inline-flex h-8 items-center gap-1 rounded-lg bg-brand-600 px-3 font-semibold text-white"
-                  >
-                    <CheckCircle2 className="h-3.5 w-3.5" />
-                    Approve
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      runAction({ action: 'remove_listing', targetListingId: item.id })
-                    }
-                    className="inline-flex h-8 items-center gap-1 rounded-lg bg-red-600 px-3 font-semibold text-white"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                    Remove
-                  </button>
-                </div>
+                {can('listings.moderate') && (
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        runAction({ action: 'approve_listing', targetListingId: item.id })
+                      }
+                      className="inline-flex h-8 items-center gap-1 rounded-lg bg-brand-600 px-3 font-semibold text-white"
+                    >
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      Approve
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        runAction({ action: 'remove_listing', targetListingId: item.id })
+                      }
+                      className="inline-flex h-8 items-center gap-1 rounded-lg bg-red-600 px-3 font-semibold text-white"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      Remove
+                    </button>
+                  </div>
+                )}
               </div>
             ))}
           </div>
@@ -271,7 +454,7 @@ export default function AdminModerationPage() {
                   <p className="mt-1 font-semibold text-ink">{apl.reason}</p>
                   <p className="text-ink-muted">{apl.message}</p>
                 </div>
-                {apl.status === 'open' && (
+                {apl.status === 'open' && can('appeals.manage') && (
                   <div className="flex gap-2">
                     <button
                       type="button"
@@ -355,40 +538,40 @@ export default function AdminModerationPage() {
                 </div>
 
                 <div className="flex flex-wrap gap-2 pt-1">
-                  {rep.targetListingId && (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          runAction({
-                            action: 'remove_listing',
-                            reportId: rep.id,
-                            targetListingId: rep.targetListingId,
-                            targetUserId: rep.targetUserId,
-                          })
-                        }
-                        className="inline-flex h-8 items-center gap-1 rounded-lg bg-red-600 px-3 text-xs font-semibold text-white"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                        Remove Listing
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          runAction({
-                            action: 'promote_listing',
-                            targetListingId: rep.targetListingId,
-                          })
-                        }
-                        className="inline-flex h-8 items-center gap-1 rounded-lg border border-brand-200 bg-brand-50 px-3 text-xs font-semibold text-brand-800"
-                      >
-                        <Sparkles className="h-3.5 w-3.5" />
-                        Promote
-                      </button>
-                    </>
+                  {rep.targetListingId && can('listings.moderate') && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        runAction({
+                          action: 'remove_listing',
+                          reportId: rep.id,
+                          targetListingId: rep.targetListingId,
+                          targetUserId: rep.targetUserId,
+                        })
+                      }
+                      className="inline-flex h-8 items-center gap-1 rounded-lg bg-red-600 px-3 text-xs font-semibold text-white"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      Remove Listing
+                    </button>
+                  )}
+                  {rep.targetListingId && can('promotions.manage') && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        runAction({
+                          action: 'promote_listing',
+                          targetListingId: rep.targetListingId,
+                        })
+                      }
+                      className="inline-flex h-8 items-center gap-1 rounded-lg border border-brand-200 bg-brand-50 px-3 text-xs font-semibold text-brand-800"
+                    >
+                      <Sparkles className="h-3.5 w-3.5" />
+                      Promote
+                    </button>
                   )}
 
-                  {rep.targetUserId && !rep.targetUserSuspended && (
+                  {rep.targetUserId && !rep.targetUserSuspended && can('users.suspend') && (
                     <button
                       type="button"
                       onClick={() =>
@@ -405,7 +588,7 @@ export default function AdminModerationPage() {
                     </button>
                   )}
 
-                  {rep.targetUserId && rep.targetUserSuspended && (
+                  {rep.targetUserId && rep.targetUserSuspended && can('users.suspend') && (
                     <button
                       type="button"
                       onClick={() =>
@@ -422,7 +605,7 @@ export default function AdminModerationPage() {
                     </button>
                   )}
 
-                  {rep.targetUserId && (
+                  {rep.targetUserId && can('verification.grant') && (
                     <button
                       type="button"
                       onClick={() =>
@@ -438,18 +621,20 @@ export default function AdminModerationPage() {
                     </button>
                   )}
 
-                  <button
-                    type="button"
-                    onClick={() =>
-                      runAction({
-                        action: 'dismiss_report',
-                        reportId: rep.id,
-                      })
-                    }
-                    className="h-8 rounded-lg border border-surface-border bg-white px-3 text-xs font-semibold text-ink-muted"
-                  >
-                    Dismiss Report
-                  </button>
+                  {can('reports.manage') && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        runAction({
+                          action: 'dismiss_report',
+                          reportId: rep.id,
+                        })
+                      }
+                      className="h-8 rounded-lg border border-surface-border bg-white px-3 text-xs font-semibold text-ink-muted"
+                    >
+                      Dismiss Report
+                    </button>
+                  )}
                 </div>
               </div>
             ))}
@@ -458,43 +643,45 @@ export default function AdminModerationPage() {
       </section>
 
       {/* Audit Trail */}
-      <section className="space-y-3 rounded-3xl border border-surface-border bg-white p-5 shadow-card">
-        <h2 className="font-display text-lg font-bold text-ink">Moderation Audit Trail</h2>
-        {auditLogs.length === 0 ? (
-          <p className="rounded-2xl bg-surface p-6 text-center text-sm text-ink-muted">
-            No moderation actions recorded yet.
-          </p>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead>
-                <tr className="border-b border-surface-border text-ink-muted">
-                  <th className="py-2 pr-3 font-semibold">When</th>
-                  <th className="py-2 pr-3 font-semibold">Moderator</th>
-                  <th className="py-2 pr-3 font-semibold">Action</th>
-                  <th className="py-2 pr-3 font-semibold">Reason</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-surface-border">
-                {auditLogs.map((log) => (
-                  <tr key={log.id}>
-                    <td className="py-2.5 pr-3 text-ink-subtle">
-                      {formatRelativeTime(log.createdAt)}
-                    </td>
-                    <td className="py-2.5 pr-3 font-semibold text-ink">{log.actorName}</td>
-                    <td className="py-2.5 pr-3">
-                      <span className="rounded-md bg-surface-muted px-2 py-0.5 font-mono text-[11px] text-ink">
-                        {log.action}
-                      </span>
-                    </td>
-                    <td className="py-2.5 pr-3 text-ink-muted">{log.reason}</td>
+      {can('audit.view') && (
+        <section className="space-y-3 rounded-3xl border border-surface-border bg-white p-5 shadow-card">
+          <h2 className="font-display text-lg font-bold text-ink">Administrative Audit Trail</h2>
+          {auditLogs.length === 0 ? (
+            <p className="rounded-2xl bg-surface p-6 text-center text-sm text-ink-muted">
+              No administrative actions recorded yet.
+            </p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="border-b border-surface-border text-ink-muted">
+                    <th className="py-2 pr-3 font-semibold">When</th>
+                    <th className="py-2 pr-3 font-semibold">Actor</th>
+                    <th className="py-2 pr-3 font-semibold">Action</th>
+                    <th className="py-2 pr-3 font-semibold">Reason</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </section>
+                </thead>
+                <tbody className="divide-y divide-surface-border">
+                  {auditLogs.map((log) => (
+                    <tr key={log.id}>
+                      <td className="py-2.5 pr-3 text-ink-subtle">
+                        {formatRelativeTime(log.createdAt)}
+                      </td>
+                      <td className="py-2.5 pr-3 font-semibold text-ink">{log.actorName}</td>
+                      <td className="py-2.5 pr-3">
+                        <span className="rounded-md bg-surface-muted px-2 py-0.5 font-mono text-[11px] text-ink">
+                          {log.action}
+                        </span>
+                      </td>
+                      <td className="py-2.5 pr-3 text-ink-muted">{log.reason}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      )}
     </div>
   );
 }

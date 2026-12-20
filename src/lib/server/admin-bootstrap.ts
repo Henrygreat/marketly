@@ -22,8 +22,7 @@ export interface BootstrapAdminResult {
   id: string;
   email: string;
   fullName: string;
-  role: 'ADMIN';
-  isAdmin: true;
+  role: 'SUPER_ADMIN';
   bootstrappedAt: string;
 }
 
@@ -96,7 +95,7 @@ export function bootstrapAdminInLocalStore(
     );
   }
 
-  if (db.profiles.some((p) => p.isAdmin || p.role === 'ADMIN')) {
+  if (db.profiles.some((p) => p.role !== 'USER')) {
     throw new AppError(
       'Admin bootstrap is disabled because an administrator account already exists.',
       409
@@ -137,13 +136,16 @@ export function bootstrapAdminInLocalStore(
     externalVerified: false,
     externalVerifiedAt: null,
     externalVerificationRef: null,
-    role: 'ADMIN',
-    isAdmin: true,
+    role: 'SUPER_ADMIN',
     isSuspended: false,
     suspensionReason: null,
+    lastLoginAt: null,
+    lastReauthenticatedAt: null,
+    mfaEnabled: false,
     lastActiveAt: now,
     createdAt: now,
     passwordHash,
+    tokenVersion: 1,
   };
 
   db.profiles.push(adminProfile);
@@ -153,8 +155,7 @@ export function bootstrapAdminInLocalStore(
     id,
     email: adminProfile.email,
     fullName: adminProfile.fullName,
-    role: 'ADMIN',
-    isAdmin: true,
+    role: 'SUPER_ADMIN',
     bootstrappedAt: now,
   };
 }
@@ -186,7 +187,7 @@ export async function bootstrapAdminPostgres(
     }
 
     const adminCountRes = await client.query<{ count: number }>(
-      "select count(*)::int as count from public.profiles where is_admin = true or role = 'ADMIN'"
+      "select count(*)::int as count from public.profiles where role in ('SUPER_ADMIN', 'MODERATOR', 'VERIFICATION_OFFICER', 'SUPPORT')"
     );
     if ((adminCountRes.rows[0]?.count ?? 0) > 0) {
       throw new AppError(
@@ -214,11 +215,11 @@ export async function bootstrapAdminPostgres(
       `insert into public.profiles (
         id, full_name, email, password_hash, phone_e164, phone_public, account_type,
         state, city, area, phone_verified, email_verified, id_verified, external_verified,
-        role, is_admin, is_suspended, token_version, last_active_at, created_at, updated_at
+        role, is_suspended, token_version, mfa_enabled, last_active_at, created_at, updated_at
       ) values (
         $1::text, $2::text, $3::text, $4::text, null, false, 'individual',
         $5::text, $6::text, $7::text, false, true, true, false,
-        'ADMIN', true, false, 1, $8::timestamptz, $9::timestamptz, $10::timestamptz
+        'SUPER_ADMIN', false, 1, false, $8::timestamptz, $9::timestamptz, $10::timestamptz
       )`,
       [
         id,
@@ -247,8 +248,7 @@ export async function bootstrapAdminPostgres(
       id,
       email: input.email,
       fullName: input.fullName,
-      role: 'ADMIN',
-      isAdmin: true,
+      role: 'SUPER_ADMIN',
       bootstrappedAt: now,
     };
   } catch (err) {

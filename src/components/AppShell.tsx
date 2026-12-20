@@ -10,7 +10,9 @@ import {
   PlusCircle,
   ShieldAlert,
   User,
+  Users,
 } from 'lucide-react';
+import { hasAnyAdminAccess, hasPermission } from '@/lib/rbac';
 import { useAuth } from './AuthProvider';
 
 export function AppShell({ children }: { children: React.ReactNode }) {
@@ -91,17 +93,30 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   </span>
                 )}
               </Link>
-              {user?.isAdmin && (
+              {hasAnyAdminAccess(user?.role) && (
                 <Link
                   href="/admin"
                   className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-2 text-sm font-medium transition lg:px-3 ${
-                    isActive('/admin')
+                    pathname === '/admin'
                       ? 'bg-accent-50 text-accent-700'
                       : 'text-ink-muted hover:bg-surface-muted hover:text-ink'
                   }`}
                 >
                   <ShieldAlert className="h-4 w-4" />
                   Moderation
+                </Link>
+              )}
+              {hasPermission(user?.role, 'admins.manage') && (
+                <Link
+                  href="/admin/administrators"
+                  className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-2 text-sm font-medium transition lg:px-3 ${
+                    pathname.startsWith('/admin/administrators')
+                      ? 'bg-brand-50 text-brand-700'
+                      : 'text-ink-muted hover:bg-surface-muted hover:text-ink'
+                  }`}
+                >
+                  <Users className="h-4 w-4" />
+                  Admins
                 </Link>
               )}
             </nav>

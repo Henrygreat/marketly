@@ -9,7 +9,9 @@ set search_path = public
 as $$
   select exists (
     select 1 from public.profiles
-    where id = auth.uid() and (is_admin = true or role = 'ADMIN') and is_suspended = false
+    where id = auth.uid()
+      and role in ('SUPPORT', 'VERIFICATION_OFFICER', 'MODERATOR', 'SUPER_ADMIN')
+      and is_suspended = false
   );
 $$;
 

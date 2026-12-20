@@ -74,7 +74,27 @@ export function clearLocalSessionCookie(): void {
   cookies().delete(SESSION_COOKIE_NAME);
 }
 
-export async function getCurrentUserId(): Promise<string | null> {
+function readCookieFromRequest(req: Request | undefined, name: string): string | undefined {
+  if (!req) return undefined;
+  const withCookies = req as Request & { cookies?: { get: (k: string) => { value?: string } | undefined } };
+  if (typeof withCookies.cookies?.get === 'function') {
+    const val = withCookies.cookies.get(name)?.value;
+    if (val) return val;
+  }
+  const cookieHeader = req.headers.get('cookie');
+  if (!cookieHeader) return undefined;
+  for (const part of cookieHeader.split(';')) {
+    const eqIdx = part.indexOf('=');
+    if (eqIdx === -1) continue;
+    const key = part.slice(0, eqIdx).trim();
+    if (key === name) {
+      return decodeURIComponent(part.slice(eqIdx + 1).trim());
+    }
+  }
+  return undefined;
+}
+
+export async function getCurrentUserId(req?: Request): Promise<string | null> {
   if (isServerSupabaseEnabled()) {
     const supabase = createServerSupabaseClient();
     if (!supabase) return null;
@@ -83,7 +103,14 @@ export async function getCurrentUserId(): Promise<string | null> {
     } = await supabase.auth.getUser();
     return user?.id ?? null;
   }
-  const cookieValue = cookies().get(SESSION_COOKIE_NAME)?.value;
+  let cookieValue = readCookieFromRequest(req, SESSION_COOKIE_NAME);
+  if (!cookieValue) {
+    try {
+      cookieValue = cookies().get(SESSION_COOKIE_NAME)?.value;
+    } catch {
+      cookieValue = undefined;
+    }
+  }
   const verified = verifySessionToken(cookieValue);
   if (!verified) return null;
 

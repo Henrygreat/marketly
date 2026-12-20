@@ -32,11 +32,13 @@ create table if not exists public.profiles (
   external_verified boolean not null default false,
   external_verified_at timestamptz,
   external_verification_ref text,
-  role text not null default 'USER' check (role in ('USER', 'ADMIN')),
-  is_admin boolean not null default false,
+  role text not null default 'USER' check (role in ('USER', 'SUPPORT', 'VERIFICATION_OFFICER', 'MODERATOR', 'SUPER_ADMIN')),
   is_suspended boolean not null default false,
   suspension_reason text,
   token_version integer not null default 1,
+  last_login_at timestamptz,
+  last_reauthenticated_at timestamptz,
+  mfa_enabled boolean not null default false,
   last_active_at timestamptz not null default now(),
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
@@ -48,11 +50,42 @@ alter table public.profiles add column if not exists external_verified boolean n
 alter table public.profiles add column if not exists external_verified_at timestamptz;
 alter table public.profiles add column if not exists external_verification_ref text;
 alter table public.profiles add column if not exists role text not null default 'USER';
-alter table public.profiles drop constraint if exists profiles_role_check;
-alter table public.profiles add constraint profiles_role_check check (role in ('USER', 'ADMIN'));
-update public.profiles set role = 'ADMIN' where is_admin = true and role <> 'ADMIN';
 alter table public.profiles add column if not exists token_version integer not null default 1;
+alter table public.profiles add column if not exists last_login_at timestamptz;
+alter table public.profiles add column if not exists last_reauthenticated_at timestamptz;
+alter table public.profiles add column if not exists mfa_enabled boolean not null default false;
 alter table public.profiles add column if not exists last_active_at timestamptz not null default now();
+
+alter table public.profiles drop constraint if exists profiles_role_check;
+
+do $$
+begin
+  if exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public' and table_name = 'profiles' and column_name = 'is_admin'
+  ) then
+    execute $q$
+      update public.profiles
+      set role = case
+        when role in ('SUPPORT', 'VERIFICATION_OFFICER', 'MODERATOR', 'SUPER_ADMIN') then role
+        when is_admin = true or role = 'ADMIN' then 'SUPER_ADMIN'
+        else 'USER'
+      end
+    $q$;
+    execute 'alter table public.profiles drop column is_admin';
+  else
+    update public.profiles
+    set role = case
+      when role in ('USER', 'SUPPORT', 'VERIFICATION_OFFICER', 'MODERATOR', 'SUPER_ADMIN') then role
+      when role = 'ADMIN' then 'SUPER_ADMIN'
+      else 'USER'
+    end;
+  end if;
+end $$;
+
+alter table public.profiles add constraint profiles_role_check check (role in (
+  'USER', 'SUPPORT', 'VERIFICATION_OFFICER', 'MODERATOR', 'SUPER_ADMIN'
+));
 
 create table if not exists public.system_settings (
   key text primary key,
@@ -287,7 +320,8 @@ alter table public.moderation_audit_logs drop constraint if exists moderation_au
 alter table public.moderation_audit_logs add constraint moderation_audit_logs_action_check check (action in (
   'remove_listing', 'restore_listing', 'approve_listing', 'suspend_account', 'unsuspend_account',
   'resolve_report', 'dismiss_report', 'promote_listing', 'unpromote_listing',
-  'external_verify', 'external_revoke', 'resolve_appeal', 'security_admin_recovery'
+  'external_verify', 'external_revoke', 'verification_reviewed', 'resolve_appeal',
+  'role_changed', 'settings_updated', 'security_admin_recovery'
 ));
 
 create table if not exists public.buyer_requests (

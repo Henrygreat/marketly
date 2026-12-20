@@ -91,12 +91,12 @@ describe('Real PostgreSQL Admin Recovery CLI & Transaction Integration', () => {
         id, full_name, email, password_hash, phone_e164, phone_public, account_type,
         business_name, business_slug, business_bio, state, city, area,
         phone_verified, email_verified, id_verified, external_verified, external_verification_ref,
-        role, is_admin, is_suspended, token_version, last_active_at, created_at, updated_at
+        role, is_suspended, token_version, last_active_at, created_at, updated_at
       ) values (
         $1::text, $2::text, $3::text, $4::text, $5::text, false, 'business',
         $6::text, $7::text, $8::text, 'Lagos', 'Victoria Island', 'Adeola Odeku',
         true, true, true, true, 'EXT-DEMO-ADMIN',
-        'ADMIN', true, false, 1, $9::timestamptz, $10::timestamptz, $11::timestamptz
+        'SUPER_ADMIN', false, 1, $9::timestamptz, $10::timestamptz, $11::timestamptz
       )`,
       [
         'user-kemi-admin',
@@ -116,10 +116,10 @@ describe('Real PostgreSQL Admin Recovery CLI & Transaction Integration', () => {
     await pool.query(
       `insert into public.profiles (
         id, full_name, email, password_hash, phone_e164, account_type,
-        state, city, area, role, is_admin, is_suspended, token_version, last_active_at, created_at, updated_at
+        state, city, area, role, is_suspended, token_version, last_active_at, created_at, updated_at
       ) values (
         $1::text, $2::text, $3::text, $4::text, $5::text, 'individual',
-        'Lagos', 'Yaba', 'Sabo', 'USER', false, false, 3, $6::timestamptz, $7::timestamptz, $8::timestamptz
+        'Lagos', 'Yaba', 'Sabo', 'USER', false, 3, $6::timestamptz, $7::timestamptz, $8::timestamptz
       )`,
       [
         'user-regular-1',
@@ -195,8 +195,7 @@ describe('Real PostgreSQL Admin Recovery CLI & Transaction Integration', () => {
     const recovered = adminRes.rows[0];
     expect(recovered.email).toBe('owner@marketly.ng');
     expect(recovered.full_name).toBe('Henry Owner');
-    expect(recovered.role).toBe('ADMIN');
-    expect(recovered.is_admin).toBe(true);
+    expect(recovered.role).toBe('SUPER_ADMIN');
     expect(recovered.account_type).toBe('individual');
     expect(recovered.phone_e164).toBeNull();
     expect(recovered.business_name).toBeNull();
@@ -216,8 +215,7 @@ describe('Real PostgreSQL Admin Recovery CLI & Transaction Integration', () => {
       postgresStore.loginWithCredentials('admin@marketly.ng', legacyPassword)
     ).rejects.toThrow();
     const loggedInAdmin = await postgresStore.loginWithCredentials('owner@marketly.ng', newSecret);
-    expect(loggedInAdmin.isAdmin).toBe(true);
-    expect(loggedInAdmin.role).toBe('ADMIN');
+    expect(loggedInAdmin.role).toBe('SUPER_ADMIN');
 
     // All existing sessions (both admin and regular users) were invalidated; pending challenges deleted
     expect(
@@ -269,10 +267,10 @@ describe('Real PostgreSQL Admin Recovery CLI & Transaction Integration', () => {
 
     await pool.query(
       `insert into public.profiles (
-        id, full_name, email, password_hash, role, is_admin, token_version, created_at, updated_at
+        id, full_name, email, password_hash, role, token_version, created_at, updated_at
       ) values
-        ($1::text, $2::text, $3::text, $4::text, 'ADMIN', true, 1, $5::timestamptz, $6::timestamptz),
-        ($7::text, $8::text, $9::text, $10::text, 'USER', false, 2, $11::timestamptz, $12::timestamptz)`,
+        ($1::text, $2::text, $3::text, $4::text, 'SUPER_ADMIN', 1, $5::timestamptz, $6::timestamptz),
+        ($7::text, $8::text, $9::text, $10::text, 'USER', 2, $11::timestamptz, $12::timestamptz)`,
       [
         'admin-1',
         'Demo Admin',
@@ -367,7 +365,7 @@ describe('Real PostgreSQL Admin Recovery CLI & Transaction Integration', () => {
 
     const created = await bootstrapAdminPostgres(pool, bootInput);
     expect(created.email).toBe('first.prod.admin@marketly.ng');
-    expect(created.role).toBe('ADMIN');
+    expect(created.role).toBe('SUPER_ADMIN');
 
     await expect(
       bootstrapAdminPostgres(
@@ -382,5 +380,105 @@ describe('Real PostgreSQL Admin Recovery CLI & Transaction Integration', () => {
     expect(fs.existsSync(path.join(process.cwd(), 'scripts', 'reset-admin-password.cjs'))).toBe(
       true
     );
+  });
+
+  it('migrates legacy is_admin Boolean schema cleanly to RBAC preserving existing Super Admin without elevating ordinary users, and enforces Postgres RBAC + re-auth', async () => {
+    // Build an isolated legacy PostgreSQL database that still uses `is_admin boolean`
+    const legacyPg = new PGlite();
+    await legacyPg.exec(`
+      create table public.profiles (
+        id text primary key,
+        full_name text not null,
+        email text not null unique,
+        password_hash text not null,
+        phone_e164 text,
+        is_admin boolean not null default false,
+        is_suspended boolean not null default false,
+        created_at timestamptz not null default now(),
+        updated_at timestamptz not null default now()
+      );
+      insert into public.profiles (id, full_name, email, password_hash, is_admin) values
+        ('legacy-super', 'Legacy Owner', 'legacy.owner@marketly.ng', 'dummy', true),
+        ('legacy-user', 'Ordinary Seller', 'ordinary@marketly.ng', 'dummy', false);
+    `);
+
+    const migrationSql = fs.readFileSync(
+      path.join(process.cwd(), 'migrations', 'postgres', '001_initial.sql'),
+      'utf8'
+    );
+    await legacyPg.exec(migrationSql);
+
+    const colCheck = await legacyPg.query<{ column_name: string }>(
+      "select column_name from information_schema.columns where table_schema = 'public' and table_name = 'profiles' and column_name = 'is_admin'"
+    );
+    expect(colCheck.rows).toHaveLength(0);
+
+    const rolesRes = await legacyPg.query<{ id: string; role: string }>(
+      'select id, role from public.profiles order by id asc'
+    );
+    expect(rolesRes.rows).toEqual([
+      { id: 'legacy-super', role: 'SUPER_ADMIN' },
+      { id: 'legacy-user', role: 'USER' },
+    ]);
+    await legacyPg.close();
+
+    // Test PostgreSQL RBAC re-authentication, role change, self/hierarchy guard, and settings update
+    const superPass = `PgSuper-${crypto.randomBytes(12).toString('hex')}!7`;
+    const now = new Date().toISOString();
+    await pool.query(
+      `insert into public.profiles (id, full_name, email, password_hash, role, created_at, updated_at)
+       values
+         ($1::text, $2::text, $3::text, $4::text, 'SUPER_ADMIN', $5::timestamptz, $6::timestamptz),
+         ($7::text, $8::text, $9::text, $10::text, 'USER', $11::timestamptz, $12::timestamptz)`,
+      [
+        'pg-super-1',
+        'PG Super',
+        'pg.super@marketly.ng',
+        hashPassword(superPass),
+        now,
+        now,
+        'pg-user-1',
+        'PG User',
+        'pg.user@marketly.ng',
+        hashPassword(`User-${crypto.randomBytes(10).toString('hex')}!1`),
+        now,
+        now,
+      ]
+    );
+
+    // Requires password re-authentication before role change
+    await expect(
+      postgresStore.changeUserRole('pg-super-1', {
+        targetUserId: 'pg-user-1',
+        newRole: 'MODERATOR',
+        confirmed: true,
+        reason: 'Missing reauth check',
+      })
+    ).rejects.toThrow(/re-authentication/i);
+
+    await postgresStore.reauthenticateUser('pg-super-1', superPass);
+    const updated = await postgresStore.changeUserRole('pg-super-1', {
+      targetUserId: 'pg-user-1',
+      newRole: 'MODERATOR',
+      confirmed: true,
+      reason: 'Promote verified moderator in Postgres',
+    });
+    expect(updated.role).toBe('MODERATOR');
+
+    // Moderator cannot view administrators directory or mutate settings
+    await expect(postgresStore.getAdministratorsState('pg-user-1')).rejects.toThrow(/admins\.manage/);
+    await expect(
+      postgresStore.updateSystemSettings('pg-user-1', {
+        maxSponsoredSlots: 5,
+        reason: 'Unauthorized moderator setting try',
+      })
+    ).rejects.toThrow(/settings\.manage/);
+
+    // Super Admin updates settings cleanly
+    const cfg = await postgresStore.updateSystemSettings('pg-super-1', {
+      maxSponsoredSlots: 4,
+      reason: 'Super Admin approved setting update',
+    });
+    expect(cfg.maxSponsoredSlots).toBe(4);
   });
 });

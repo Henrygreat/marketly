@@ -1,7 +1,7 @@
 'use client';
 
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import type { Profile } from '@/lib/types';
+import type { Profile, UserRole } from '@/lib/types';
 
 export interface DemoAccountOption {
   id: string;
@@ -9,7 +9,7 @@ export interface DemoAccountOption {
   email: string;
   roleLabel: string;
   accountType: 'individual' | 'business';
-  isAdmin: boolean;
+  role: UserRole;
 }
 
 interface AuthContextValue {

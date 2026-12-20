@@ -17,6 +17,7 @@ const adminActionSchema = z.object({
     'unpromote_listing',
     'external_verify',
     'external_revoke',
+    'review_verification',
     'resolve_appeal',
   ]),
   reportId: z.string().nullable().optional(),
@@ -27,9 +28,9 @@ const adminActionSchema = z.object({
   reason: z.string().min(3, 'Provide a moderation reason for the audit trail').max(500),
 });
 
-export async function GET() {
+export async function GET(req: NextRequest) {
   try {
-    const userId = await getCurrentUserId();
+    const userId = await getCurrentUserId(req);
     const data = await getStore().getAdminModerationState(userId);
     return NextResponse.json(data);
   } catch (err) {
@@ -39,7 +40,7 @@ export async function GET() {
 
 export async function POST(req: NextRequest) {
   try {
-    const userId = await getCurrentUserId();
+    const userId = await getCurrentUserId(req);
     const body = await req.json();
     const parsed = adminActionSchema.parse(body);
     const store = getStore();

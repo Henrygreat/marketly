@@ -94,7 +94,11 @@ function scanText(filePath, content) {
 
   // Prevent demo seed files from creating admin users or reusing admin@marketly.ng in seeds
   if (normalizedPath.endsWith('seed-data.ts') || normalizedPath.endsWith('seed.sql')) {
-    if (/isAdmin\s*:\s*true|role\s*:\s*['"]ADMIN['"]|admin@marketly\.ng/i.test(content)) {
+    if (
+      /isAdmin\s*:\s*true|role\s*:\s*['"](?:ADMIN|SUPER_ADMIN|MODERATOR|VERIFICATION_OFFICER|SUPPORT)['"]|admin@marketly\.ng/i.test(
+        content
+      )
+    ) {
       findings.push({
         file: normalizedPath,
         line: 1,

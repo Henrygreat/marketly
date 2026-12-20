@@ -19,6 +19,7 @@ import {
 import { CATEGORIES, CATEGORY_MAP, CONDITION_LABELS } from '@/lib/categories';
 import { formatNaira } from '@/lib/format';
 import { ALL_STATES, getCitiesForState } from '@/lib/nigeria';
+import { hasPermission } from '@/lib/rbac';
 import type { CategorySlug, Listing, ListingCondition, ListingPhoto } from '@/lib/types';
 import { useAuth } from './AuthProvider';
 import { CategoryIcon } from './CategoryIcon';
@@ -766,7 +767,7 @@ export function ListingForm({ existing }: { existing?: Listing }) {
               </div>
             </div>
 
-            {user?.isAdmin ? (
+            {hasPermission(user?.role, 'promotions.manage') ? (
               <label className="flex cursor-pointer items-start gap-3 rounded-2xl border border-surface-border bg-surface p-4">
                 <input
                   type="checkbox"

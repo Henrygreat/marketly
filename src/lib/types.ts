@@ -1,3 +1,7 @@
+import type { Permission, UserRole } from './rbac';
+
+export type { Permission, UserRole };
+
 export type CategorySlug =
   | 'phones'
   | 'electronics'
@@ -44,8 +48,6 @@ export interface ListingPhoto {
   order: number;
 }
 
-export type UserRole = 'USER' | 'ADMIN';
-
 export interface Profile {
   id: string;
   fullName: string;
@@ -70,10 +72,41 @@ export interface Profile {
   externalVerifiedAt: string | null;
   externalVerificationRef: string | null;
   role: UserRole;
-  isAdmin: boolean;
   isSuspended: boolean;
   suspensionReason: string | null;
+  lastLoginAt: string | null;
+  lastReauthenticatedAt: string | null;
+  mfaEnabled: boolean;
   lastActiveAt: string;
+  createdAt: string;
+}
+
+export interface SystemSettingsConfig {
+  maxSponsoredSlots: number;
+  requirePhoneForHighRisk: boolean;
+  maintenanceBanner: string;
+}
+
+export interface AdminUserSummary {
+  id: string;
+  fullName: string;
+  email: string;
+  phoneE164: string | null;
+  accountType: 'individual' | 'business';
+  businessName: string | null;
+  state: string;
+  city: string;
+  role: UserRole;
+  isSuspended: boolean;
+  suspensionReason: string | null;
+  phoneVerified: boolean;
+  emailVerified: boolean;
+  idVerified: boolean;
+  externalVerified: boolean;
+  externalVerificationRef: string | null;
+  lastLoginAt: string | null;
+  lastActiveAt: string;
+  mfaEnabled: boolean;
   createdAt: string;
 }
 
@@ -307,7 +340,10 @@ export interface ModerationAuditLog {
     | 'unpromote_listing'
     | 'external_verify'
     | 'external_revoke'
+    | 'verification_reviewed'
     | 'resolve_appeal'
+    | 'role_changed'
+    | 'settings_updated'
     | 'security_admin_recovery';
   targetListingId: string | null;
   targetUserId: string | null;

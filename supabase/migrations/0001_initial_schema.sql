@@ -27,11 +27,13 @@ create table if not exists public.profiles (
   external_verified boolean not null default false,
   external_verified_at timestamptz,
   external_verification_ref text,
-  role text not null default 'USER' check (role in ('USER', 'ADMIN')),
-  is_admin boolean not null default false,
+  role text not null default 'USER' check (role in ('USER', 'SUPPORT', 'VERIFICATION_OFFICER', 'MODERATOR', 'SUPER_ADMIN')),
   is_suspended boolean not null default false,
   suspension_reason text,
   token_version integer not null default 1,
+  last_login_at timestamptz,
+  last_reauthenticated_at timestamptz,
+  mfa_enabled boolean not null default false,
   last_active_at timestamptz not null default now(),
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
@@ -245,7 +247,8 @@ create table if not exists public.moderation_audit_logs (
   action text not null check (action in (
     'remove_listing', 'restore_listing', 'approve_listing', 'suspend_account', 'unsuspend_account',
     'resolve_report', 'dismiss_report', 'promote_listing', 'unpromote_listing',
-    'external_verify', 'external_revoke', 'resolve_appeal', 'security_admin_recovery'
+    'external_verify', 'external_revoke', 'verification_reviewed', 'resolve_appeal',
+    'role_changed', 'settings_updated', 'security_admin_recovery'
   )),
   target_listing_id uuid references public.listings(id) on delete set null,
   target_user_id uuid references public.profiles(id) on delete set null,

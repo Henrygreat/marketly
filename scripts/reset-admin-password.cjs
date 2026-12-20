@@ -23,6 +23,14 @@ function isCompromisedPassword(password) {
   return COMPROMISED_PASSWORD_SHA256.has(digest);
 }
 
+const ADMIN_RECOVERY_ROLES = new Set([
+  'SUPER_ADMIN',
+  'MODERATOR',
+  'VERIFICATION_OFFICER',
+  'SUPPORT',
+  'ADMIN',
+]);
+
 function validateResetAdminEnv(env = process.env) {
   const currentEmail = (env.CURRENT_ADMIN_EMAIL || '').trim().toLowerCase();
   if (!currentEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(currentEmail)) {
@@ -88,10 +96,10 @@ function resetAdminInLocalStore(db, input) {
     throw new Error(`No account found for CURRENT_ADMIN_EMAIL (${input.currentEmail}).`);
   }
 
-  // 2. Validate that target is an administrator
-  if (!(Boolean(target.isAdmin) || target.role === 'ADMIN')) {
+  // 2. Validate that target holds an administrative role
+  if (!ADMIN_RECOVERY_ROLES.has(String(target.role || 'USER'))) {
     throw new Error(
-      `Account ${input.currentEmail} does not hold the ADMIN role; refusing recovery.`
+      `Account ${input.currentEmail} does not hold an administrator role; refusing recovery.`
     );
   }
 
@@ -127,8 +135,7 @@ function resetAdminInLocalStore(db, input) {
   target.externalVerified = false;
   target.externalVerifiedAt = null;
   target.externalVerificationRef = null;
-  target.role = 'ADMIN';
-  target.isAdmin = true;
+  target.role = 'SUPER_ADMIN';
   target.isSuspended = false;
   target.suspensionReason = null;
   target.lastActiveAt = now;
@@ -167,7 +174,7 @@ function resetAdminInLocalStore(db, input) {
     adminId: target.id,
     previousEmail,
     newEmail: target.email,
-    role: 'ADMIN',
+    role: 'SUPER_ADMIN',
     sessionsInvalidated: true,
     auditLogId: auditId,
   };
@@ -193,7 +200,7 @@ async function resetAdminInPostgres(
 
     // 1. Locate existing administrator by CURRENT_ADMIN_EMAIL
     const locateRes = await client.query(
-      `select id, email, role, is_admin
+      `select id, email, role
        from public.profiles
        where lower(email) = lower($1::text)
        limit 1
@@ -207,8 +214,8 @@ async function resetAdminInPostgres(
     const targetId = String(target.id);
     const previousEmail = String(target.email);
 
-    // 2. Validate that the located target is an administrator
-    const isAdminAccount = Boolean(target.is_admin) || target.role === 'ADMIN';
+    // 2. Validate that the located target holds an administrative role
+    const isAdminAccount = ADMIN_RECOVERY_ROLES.has(String(target.role || 'USER'));
     if (!isAdminAccount) {
       throw new Error(
         `Account ${previousEmail} is not an administrator; aborting recovery without modifications.`
@@ -256,8 +263,7 @@ async function resetAdminInPostgres(
            external_verified = false,
            external_verified_at = null,
            external_verification_ref = null,
-           role = 'ADMIN',
-           is_admin = true,
+           role = 'SUPER_ADMIN',
            is_suspended = false,
            suspension_reason = null,
            last_active_at = $7::timestamptz,
@@ -339,7 +345,7 @@ async function resetAdminInPostgres(
       adminId: targetId,
       previousEmail,
       newEmail: input.newEmail,
-      role: 'ADMIN',
+      role: 'SUPER_ADMIN',
       sessionsInvalidated: true,
       auditLogId: auditId,
     };

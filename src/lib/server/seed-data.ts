@@ -14,6 +14,7 @@ import type {
   Profile,
   SavedSearch,
   SellerReview,
+  SystemSettingsConfig,
 } from '@/lib/types';
 import { hashPassword } from './password';
 
@@ -43,6 +44,7 @@ export interface RateLimitEvent {
 export interface LocalDatabase {
   adminBootstrapCompletedAt?: string | null;
   sessionEpoch?: string | null;
+  systemSettings?: SystemSettingsConfig;
   profiles: StoredProfile[];
   verificationChallenges: VerificationChallengeRecord[];
   listings: Listing[];
@@ -99,12 +101,15 @@ export function createInitialSeedDatabase(options?: { demoPassword?: string }): 
       externalVerifiedAt: daysAgo(30),
       externalVerificationRef: 'EXT-PARTNER-001',
       role: 'USER',
-      isAdmin: false,
       isSuspended: false,
       suspensionReason: null,
+      lastLoginAt: null,
+      lastReauthenticatedAt: null,
+      mfaEnabled: false,
       lastActiveAt: hoursAgo(1),
       createdAt: daysAgo(410),
       passwordHash: demoPasswordHash,
+      tokenVersion: 1,
     },
     {
       id: 'user-amina',
@@ -130,12 +135,15 @@ export function createInitialSeedDatabase(options?: { demoPassword?: string }): 
       externalVerifiedAt: null,
       externalVerificationRef: null,
       role: 'USER',
-      isAdmin: false,
       isSuspended: false,
       suspensionReason: null,
+      lastLoginAt: null,
+      lastReauthenticatedAt: null,
+      mfaEnabled: false,
       lastActiveAt: hoursAgo(4),
       createdAt: daysAgo(240),
       passwordHash: demoPasswordHash,
+      tokenVersion: 1,
     },
     {
       id: 'user-tunde',
@@ -162,12 +170,15 @@ export function createInitialSeedDatabase(options?: { demoPassword?: string }): 
       externalVerifiedAt: null,
       externalVerificationRef: null,
       role: 'USER',
-      isAdmin: false,
       isSuspended: false,
       suspensionReason: null,
+      lastLoginAt: null,
+      lastReauthenticatedAt: null,
+      mfaEnabled: false,
       lastActiveAt: hoursAgo(2),
       createdAt: daysAgo(520),
       passwordHash: demoPasswordHash,
+      tokenVersion: 1,
     },
     {
       id: 'user-funke',
@@ -193,9 +204,11 @@ export function createInitialSeedDatabase(options?: { demoPassword?: string }): 
       externalVerifiedAt: null,
       externalVerificationRef: null,
       role: 'USER',
-      isAdmin: false,
       isSuspended: false,
       suspensionReason: null,
+      lastLoginAt: null,
+      lastReauthenticatedAt: null,
+      mfaEnabled: false,
       lastActiveAt: hoursAgo(6),
       createdAt: daysAgo(95),
       passwordHash: demoPasswordHash,

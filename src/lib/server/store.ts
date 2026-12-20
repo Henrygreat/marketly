@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import type {
+  AdminUserSummary,
   BuyerRequest,
   BuyerRequestResponse,
   CallbackRequest,
@@ -18,11 +19,23 @@ import type {
   ModerationAuditLog,
   ModerationReport,
   Offer,
+  Permission,
   Profile,
   PublicSellerProfile,
   SavedSearch,
   SellerReview,
+  SystemSettingsConfig,
+  UserRole,
 } from '@/lib/types';
+import {
+  canActOnTargetRole,
+  getPermissionsForRole,
+  getRoleLabel,
+  hasAnyAdminAccess,
+  hasPermission,
+  isRecentReauthentication,
+  normalizeRole,
+} from '@/lib/rbac';
 import { formatNaira } from '@/lib/format';
 import { normalizeNigerianPhone } from '@/lib/nigeria';
 import { hashCode, hashPassword, verifyPassword } from './password';
@@ -43,10 +56,22 @@ export { AppError };
 const DATA_DIR = path.join(process.cwd(), '.local-data');
 const DB_FILE = path.join(DATA_DIR, 'marketly-db.json');
 
+function defaultSystemSettings(input?: Partial<SystemSettingsConfig>): SystemSettingsConfig {
+  return {
+    maxSponsoredSlots:
+      typeof input?.maxSponsoredSlots === 'number' && input.maxSponsoredSlots >= 0
+        ? Math.min(input.maxSponsoredSlots, 6)
+        : 2,
+    requirePhoneForHighRisk: input?.requirePhoneForHighRisk !== false,
+    maintenanceBanner: typeof input?.maintenanceBanner === 'string' ? input.maintenanceBanner : '',
+  };
+}
+
 function createEmptyDatabase(): LocalDatabase {
   return {
     adminBootstrapCompletedAt: null,
     sessionEpoch: null,
+    systemSettings: defaultSystemSettings(),
     profiles: [],
     verificationChallenges: [],
     listings: [],
@@ -90,8 +115,9 @@ function ensureDbFile(): LocalDatabase {
       ...parsed,
       adminBootstrapCompletedAt: parsed.adminBootstrapCompletedAt ?? null,
       sessionEpoch: parsed.sessionEpoch ?? null,
+      systemSettings: defaultSystemSettings(parsed.systemSettings),
       profiles: (parsed.profiles ?? base.profiles).map((p) => {
-        const isAdmin = Boolean(p.isAdmin) || p.role === 'ADMIN';
+        const role = normalizeRole(p.role);
         return {
           ...p,
           websiteUrl: p.websiteUrl ?? null,
@@ -99,8 +125,10 @@ function ensureDbFile(): LocalDatabase {
           externalVerified: Boolean(p.externalVerified),
           externalVerifiedAt: p.externalVerifiedAt ?? null,
           externalVerificationRef: p.externalVerificationRef ?? null,
-          role: isAdmin ? 'ADMIN' : 'USER',
-          isAdmin,
+          role,
+          lastLoginAt: p.lastLoginAt ?? null,
+          lastReauthenticatedAt: p.lastReauthenticatedAt ?? null,
+          mfaEnabled: Boolean(p.mfaEnabled),
           tokenVersion: Number(p.tokenVersion ?? 1),
           lastActiveAt: p.lastActiveAt ?? p.createdAt,
         };
@@ -169,8 +197,14 @@ export function toPublicSeller(
 }
 
 export function stripPrivateProfile(profile: StoredProfile): Profile {
-  const { passwordHash: _ignored, ...rest } = profile;
-  return rest;
+  const { passwordHash: _ignoredPassword, tokenVersion: _ignoredVersion, ...rest } = profile;
+  return {
+    ...rest,
+    role: normalizeRole(rest.role),
+    lastLoginAt: rest.lastLoginAt ?? null,
+    lastReauthenticatedAt: rest.lastReauthenticatedAt ?? null,
+    mfaEnabled: Boolean(rest.mfaEnabled),
+  };
 }
 
 function enforceRateLimit(db: LocalDatabase, userId: string, action: RateLimitRule['action']): void {
@@ -210,12 +244,41 @@ function requireActiveProfile(db: LocalDatabase, userId: string | null): StoredP
   return user;
 }
 
-function requireAdmin(db: LocalDatabase, userId: string | null): StoredProfile {
+function requirePermission(
+  db: LocalDatabase,
+  userId: string | null,
+  permission: Permission
+): StoredProfile {
   const user = requireActiveProfile(db, userId);
-  if (!user.isAdmin) {
-    throw new AppError('Moderator permissions required.', 403);
+  if (!hasPermission(user.role, permission)) {
+    throw new AppError(`Forbidden: requires ${permission} permission.`, 403);
   }
   return user;
+}
+
+function toAdminUserSummary(p: StoredProfile): AdminUserSummary {
+  return {
+    id: p.id,
+    fullName: p.fullName,
+    email: p.email,
+    phoneE164: p.phoneE164,
+    accountType: p.accountType,
+    businessName: p.businessName,
+    state: p.state,
+    city: p.city,
+    role: normalizeRole(p.role),
+    isSuspended: p.isSuspended,
+    suspensionReason: p.suspensionReason,
+    phoneVerified: p.phoneVerified,
+    emailVerified: p.emailVerified,
+    idVerified: p.idVerified,
+    externalVerified: Boolean(p.externalVerified),
+    externalVerificationRef: p.externalVerificationRef ?? null,
+    lastLoginAt: p.lastLoginAt ?? null,
+    lastActiveAt: p.lastActiveAt ?? p.createdAt,
+    mfaEnabled: Boolean(p.mfaEnabled),
+    createdAt: p.createdAt,
+  };
 }
 
 function triggerSavedSearchAlertsForListing(db: LocalDatabase, listing: Listing): void {
@@ -371,9 +434,11 @@ export const localStore = {
       externalVerifiedAt: null,
       externalVerificationRef: null,
       role: 'USER',
-      isAdmin: false,
       isSuspended: false,
       suspensionReason: null,
+      lastLoginAt: new Date().toISOString(),
+      lastReauthenticatedAt: null,
+      mfaEnabled: false,
       lastActiveAt: new Date().toISOString(),
       createdAt: new Date().toISOString(),
       passwordHash: hashPassword(input.password),
@@ -403,9 +468,24 @@ export const localStore = {
         403
       );
     }
-    user.lastActiveAt = new Date().toISOString();
+    const now = new Date().toISOString();
+    user.lastActiveAt = now;
+    user.lastLoginAt = now;
     saveDb(db);
     return stripPrivateProfile(user);
+  },
+
+  reauthenticateUser(userId: string | null, password: string): { reauthenticatedAt: string } {
+    const db = ensureDbFile();
+    const user = requireActiveProfile(db, userId);
+    if (!verifyPassword(password, user.passwordHash)) {
+      throw new AppError('Password confirmation failed. Please re-enter your current password.', 401);
+    }
+    const now = new Date().toISOString();
+    user.lastReauthenticatedAt = now;
+    user.lastActiveAt = now;
+    saveDb(db);
+    return { reauthenticatedAt: now };
   },
 
   issueSessionClaims(userId: string): { tokenVersion: number; epoch: string | null } {
@@ -439,21 +519,24 @@ export const localStore = {
     email: string;
     roleLabel: string;
     accountType: 'individual' | 'business';
-    isAdmin: boolean;
+    role: UserRole;
   }> {
     const db = ensureDbFile();
-    return db.profiles.slice(0, 5).map((p) => ({
-      id: p.id,
-      fullName: p.fullName,
-      email: p.email,
-      roleLabel: p.isAdmin
-        ? 'Moderator / Admin'
-        : p.businessName
-          ? `Business Seller (${p.businessName})`
-          : `Member (${p.city}, ${p.state})`,
-      accountType: p.accountType,
-      isAdmin: p.isAdmin,
-    }));
+    return db.profiles.slice(0, 5).map((p) => {
+      const role = normalizeRole(p.role);
+      return {
+        id: p.id,
+        fullName: p.fullName,
+        email: p.email,
+        roleLabel: hasAnyAdminAccess(role)
+          ? getRoleLabel(role)
+          : p.businessName
+            ? `Business Seller (${p.businessName})`
+            : `Member (${p.city}, ${p.state})`,
+        accountType: p.accountType,
+        role,
+      };
+    });
   },
 
   updateOwnProfile(
@@ -552,7 +635,7 @@ export const localStore = {
 
     const actor = input.actorId
       ? db.profiles.find((p) => p.id === input.actorId)
-      : db.profiles.find((p) => p.isAdmin);
+      : db.profiles.find((p) => p.role === 'SUPER_ADMIN' || p.role === 'VERIFICATION_OFFICER');
     if (actor) {
       db.moderationAuditLogs.unshift({
         id: `aud-${crypto.randomUUID().slice(0, 8)}`,
@@ -753,7 +836,9 @@ export const localStore = {
     if (!listing) return null;
 
     const viewer = viewerId ? db.profiles.find((p) => p.id === viewerId) : null;
-    const isOwnerOrAdmin = viewer && (viewer.id === listing.sellerId || viewer.isAdmin);
+    const isOwnerOrAdmin =
+      viewer &&
+      (viewer.id === listing.sellerId || hasPermission(viewer.role, 'listings.moderate'));
     if (
       (listing.status === 'draft' || listing.status === 'removed' || listing.status === 'pending_review') &&
       !isOwnerOrAdmin
@@ -831,14 +916,14 @@ export const localStore = {
       title: input.title,
       sellerPhoneVerified: user.phoneVerified,
       sellerExternalVerified: Boolean(user.externalVerified),
-      sellerIsAdmin: user.isAdmin,
+      sellerIsAdmin: hasPermission(user.role, 'listings.moderate'),
       recentSameCityTitles,
       requestedStatus: input.status,
     });
 
     const now = new Date().toISOString();
     user.lastActiveAt = now;
-    const allowPromoted = Boolean(input.isPromoted && user.isAdmin);
+    const allowPromoted = Boolean(input.isPromoted && hasPermission(user.role, 'promotions.manage'));
     const minOffer =
       input.isNegotiable && input.minOfferNgn && input.minOfferNgn > 0
         ? Math.min(Math.round(input.minOfferNgn), Math.round(input.priceNgn))
@@ -907,10 +992,10 @@ export const localStore = {
     if (!listing) {
       throw new AppError('Listing not found.', 404);
     }
-    if (listing.sellerId !== user.id && !user.isAdmin) {
+    if (listing.sellerId !== user.id && !hasPermission(user.role, 'listings.moderate')) {
       throw new AppError('You can only edit your own listings.', 403);
     }
-    if (listing.status === 'removed' && !user.isAdmin) {
+    if (listing.status === 'removed' && !hasPermission(user.role, 'listings.moderate')) {
       throw new AppError('Removed listings cannot be republished without moderator review.', 403);
     }
 
@@ -944,7 +1029,7 @@ export const localStore = {
       listing.photos = updates.photos.map((p, idx) => ({ ...p, order: idx }));
     }
     if (updates.status !== undefined) {
-      if (updates.status === 'removed' && !user.isAdmin) {
+      if (updates.status === 'removed' && !hasPermission(user.role, 'listings.moderate')) {
         throw new AppError('Only moderators can mark a listing as removed.', 403);
       }
       if (updates.status === 'active' && oldStatus !== 'active') {
@@ -954,7 +1039,7 @@ export const localStore = {
           title: listing.title,
           sellerPhoneVerified: user.phoneVerified,
           sellerExternalVerified: Boolean(user.externalVerified),
-          sellerIsAdmin: user.isAdmin,
+          sellerIsAdmin: hasPermission(user.role, 'listings.moderate'),
           recentSameCityTitles: [],
           requestedStatus: 'active',
         });
@@ -968,8 +1053,8 @@ export const localStore = {
       listing.renewedAt = new Date().toISOString();
     }
     if (updates.isPromoted !== undefined) {
-      if (!user.isAdmin) {
-        throw new AppError('Sponsored placements require moderator or billing approval.', 403);
+      if (!hasPermission(user.role, 'promotions.manage')) {
+        throw new AppError('Sponsored placements require promotion management permission.', 403);
       }
       listing.isPromoted = updates.isPromoted;
       listing.promotedUntil = updates.isPromoted
@@ -1589,6 +1674,10 @@ export const localStore = {
   },
 
   getAdminModerationState(userId: string | null): {
+    actorRole: UserRole;
+    permissions: Permission[];
+    users: AdminUserSummary[];
+    verificationQueue: AdminUserSummary[];
     reports: Array<
       ModerationReport & {
         reporterName: string;
@@ -1614,10 +1703,18 @@ export const localStore = {
     };
   } {
     const db = ensureDbFile();
-    requireAdmin(db, userId);
+    const actor = requirePermission(db, userId, 'users.view');
+    const permissions = getPermissionsForRole(actor.role);
 
     const profileMap = new Map(db.profiles.map((p) => [p.id, p]));
     const listingMap = new Map(db.listings.map((l) => [l.id, l]));
+
+    const users = db.profiles.map(toAdminUserSummary);
+    const verificationQueue = hasPermission(actor.role, 'verification.review')
+      ? db.profiles
+          .filter((p) => !p.externalVerified || !p.idVerified || p.phoneVerified)
+          .map(toAdminUserSummary)
+      : [];
 
     const reports = db.reports.map((r) => ({
       ...r,
@@ -1627,10 +1724,12 @@ export const localStore = {
       targetUserSuspended: r.targetUserId ? Boolean(profileMap.get(r.targetUserId)?.isSuspended) : false,
     }));
 
-    const auditLogs = db.moderationAuditLogs.map((log) => ({
-      ...log,
-      actorName: profileMap.get(log.actorId)?.fullName ?? 'Moderator',
-    }));
+    const auditLogs = hasPermission(actor.role, 'audit.view')
+      ? db.moderationAuditLogs.map((log) => ({
+          ...log,
+          actorName: profileMap.get(log.actorId)?.fullName ?? 'Staff',
+        }))
+      : [];
 
     const pendingListings = db.listings
       .filter((l) => l.status === 'pending_review')
@@ -1645,6 +1744,10 @@ export const localStore = {
     }));
 
     return {
+      actorRole: actor.role,
+      permissions,
+      users,
+      verificationQueue,
       reports,
       pendingListings,
       appeals,
@@ -1675,6 +1778,7 @@ export const localStore = {
         | 'unpromote_listing'
         | 'external_verify'
         | 'external_revoke'
+        | 'review_verification'
         | 'resolve_appeal';
       reportId?: string | null;
       appealId?: string | null;
@@ -1685,7 +1789,23 @@ export const localStore = {
     }
   ): void {
     const db = ensureDbFile();
-    const admin = requireAdmin(db, userId);
+    const actionPermissionMap: Record<typeof input.action, Permission> = {
+      remove_listing: 'listings.moderate',
+      restore_listing: 'listings.moderate',
+      approve_listing: 'listings.moderate',
+      suspend_account: 'users.suspend',
+      unsuspend_account: 'users.suspend',
+      resolve_report: 'reports.manage',
+      dismiss_report: 'reports.manage',
+      promote_listing: 'promotions.manage',
+      unpromote_listing: 'promotions.manage',
+      external_verify: 'verification.grant',
+      external_revoke: 'verification.grant',
+      review_verification: 'verification.review',
+      resolve_appeal: 'appeals.manage',
+    };
+    const requiredPerm = actionPermissionMap[input.action];
+    const admin = requirePermission(db, userId, requiredPerm);
     const now = new Date().toISOString();
 
     if (
@@ -1709,12 +1829,46 @@ export const localStore = {
     }
 
     if ((input.action === 'external_verify' || input.action === 'external_revoke') && input.targetUserId) {
+      const targetUser = db.profiles.find((p) => p.id === input.targetUserId);
+      if (!targetUser) throw new AppError('Target user not found.', 404);
+      if (targetUser.id === admin.id) {
+        throw new AppError('Administrators cannot modify their own verification badges.', 403);
+      }
+      if (!canActOnTargetRole(admin.role, targetUser.role)) {
+        throw new AppError('Cannot act on an account with equal or higher privilege.', 403);
+      }
       this.setExternalVerificationStatus({
         userId: input.targetUserId,
         verified: input.action === 'external_verify',
         referenceId: `ADMIN-${admin.id}-${Date.now()}`,
         actorId: admin.id,
       });
+      return;
+    }
+
+    if (input.action === 'review_verification' && input.targetUserId) {
+      const targetUser = db.profiles.find((p) => p.id === input.targetUserId);
+      if (!targetUser) throw new AppError('Target user not found.', 404);
+      if (!canActOnTargetRole(admin.role, targetUser.role) && targetUser.id !== admin.id) {
+        throw new AppError('Cannot review an account with higher privilege.', 403);
+      }
+      db.moderationAuditLogs.unshift({
+        id: `aud-${crypto.randomUUID().slice(0, 8)}`,
+        actorId: admin.id,
+        action: 'verification_reviewed',
+        targetListingId: null,
+        targetUserId: targetUser.id,
+        reportId: null,
+        reason: input.reason.trim(),
+        metadata: {
+          phoneVerified: targetUser.phoneVerified,
+          emailVerified: targetUser.emailVerified,
+          idVerified: targetUser.idVerified,
+          externalVerified: Boolean(targetUser.externalVerified),
+        },
+        createdAt: now,
+      });
+      saveDb(db);
       return;
     }
 
@@ -1728,6 +1882,12 @@ export const localStore = {
       if (decision === 'approved') {
         const targetUser = db.profiles.find((p) => p.id === appeal.userId);
         if (targetUser && targetUser.isSuspended) {
+          if (targetUser.id === admin.id) {
+            throw new AppError('Administrators cannot unsuspend their own account.', 403);
+          }
+          if (!canActOnTargetRole(admin.role, targetUser.role)) {
+            throw new AppError('Cannot act on an account with equal or higher privilege.', 403);
+          }
           targetUser.isSuspended = false;
           targetUser.suspensionReason = null;
         }
@@ -1754,9 +1914,28 @@ export const localStore = {
     if ((input.action === 'suspend_account' || input.action === 'unsuspend_account') && input.targetUserId) {
       const targetUser = db.profiles.find((p) => p.id === input.targetUserId);
       if (!targetUser) throw new AppError('Target user not found.', 404);
-      if (targetUser.isAdmin) throw new AppError('Cannot suspend another administrator.', 400);
+      if (targetUser.id === admin.id) {
+        throw new AppError('Administrators cannot suspend or unsuspend themselves.', 403);
+      }
+      if (!canActOnTargetRole(admin.role, targetUser.role)) {
+        throw new AppError(
+          'Cannot suspend or modify an account with equal or higher administrative privilege.',
+          403
+        );
+      }
+      if (targetUser.role === 'SUPER_ADMIN') {
+        const activeSuperAdmins = db.profiles.filter(
+          (p) => p.role === 'SUPER_ADMIN' && !p.isSuspended
+        ).length;
+        if (input.action === 'suspend_account' && activeSuperAdmins <= 1) {
+          throw new AppError('Cannot suspend the final active Super Admin.', 409);
+        }
+      }
       targetUser.isSuspended = input.action === 'suspend_account';
       targetUser.suspensionReason = input.action === 'suspend_account' ? input.reason : null;
+      if (targetUser.isSuspended) {
+        targetUser.tokenVersion = Number(targetUser.tokenVersion ?? 1) + 1;
+      }
     }
 
     if (input.reportId) {
@@ -1772,16 +1951,165 @@ export const localStore = {
     db.moderationAuditLogs.unshift({
       id: `aud-${crypto.randomUUID().slice(0, 8)}`,
       actorId: admin.id,
-      action: input.action,
+      action:
+        input.action === 'review_verification' ? 'verification_reviewed' : input.action,
       targetListingId: input.targetListingId ?? null,
       targetUserId: input.targetUserId ?? null,
       reportId: input.reportId ?? null,
       reason: input.reason.trim(),
-      metadata: {},
+      metadata: { actorRole: admin.role },
       createdAt: now,
     });
 
     saveDb(db);
+  },
+
+  getAdministratorsState(userId: string | null): {
+    administrators: Array<
+      AdminUserSummary & {
+        recentActions: ModerationAuditLog[];
+      }
+    >;
+    candidateUsers: AdminUserSummary[];
+    settings: SystemSettingsConfig;
+  } {
+    const db = ensureDbFile();
+    requirePermission(db, userId, 'admins.manage');
+
+    const administrators = db.profiles
+      .filter((p) => hasAnyAdminAccess(p.role))
+      .map((p) => ({
+        ...toAdminUserSummary(p),
+        recentActions: db.moderationAuditLogs.filter((log) => log.actorId === p.id).slice(0, 5),
+      }));
+
+    const candidateUsers = db.profiles
+      .filter((p) => p.role === 'USER' && !p.isSuspended)
+      .map(toAdminUserSummary);
+
+    return {
+      administrators,
+      candidateUsers,
+      settings: defaultSystemSettings(db.systemSettings),
+    };
+  },
+
+  changeUserRole(
+    actorId: string | null,
+    input: {
+      targetUserId: string;
+      newRole: UserRole;
+      confirmed: boolean;
+      reason: string;
+    }
+  ): AdminUserSummary {
+    const db = ensureDbFile();
+    const actor = requirePermission(db, actorId, 'admins.manage');
+
+    if (!input.confirmed) {
+      throw new AppError('Explicit confirmation is required to change an administrative role.', 400);
+    }
+    if (input.reason.trim().length < 5) {
+      throw new AppError('Provide a detailed audit reason (minimum 5 characters).', 400);
+    }
+    if (!isRecentReauthentication(actor.lastReauthenticatedAt)) {
+      throw new AppError(
+        'Recent password re-authentication is required before modifying administrative roles.',
+        403
+      );
+    }
+
+    const target = db.profiles.find((p) => p.id === input.targetUserId);
+    if (!target) {
+      throw new AppError('Target account not found.', 404);
+    }
+    if (target.id === actor.id) {
+      throw new AppError('Administrators cannot change their own role.', 403);
+    }
+    if (!canActOnTargetRole(actor.role, target.role)) {
+      throw new AppError(
+        'Cannot change the role of an account with equal or higher privilege.',
+        403
+      );
+    }
+
+    const previousRole = normalizeRole(target.role);
+    const nextRole = normalizeRole(input.newRole);
+    if (previousRole === 'SUPER_ADMIN' && nextRole !== 'SUPER_ADMIN') {
+      const activeSuperAdmins = db.profiles.filter(
+        (p) => p.role === 'SUPER_ADMIN' && !p.isSuspended
+      ).length;
+      if (activeSuperAdmins <= 1) {
+        throw new AppError('Cannot demote or remove the final active Super Admin.', 409);
+      }
+    }
+
+    const now = new Date().toISOString();
+    target.role = nextRole;
+    target.tokenVersion = Number(target.tokenVersion ?? 1) + 1;
+
+    db.moderationAuditLogs.unshift({
+      id: `aud-${crypto.randomUUID().slice(0, 8)}`,
+      actorId: actor.id,
+      action: 'role_changed',
+      targetListingId: null,
+      targetUserId: target.id,
+      reportId: null,
+      reason: input.reason.trim(),
+      metadata: {
+        previousRole,
+        newRole: nextRole,
+        actorRole: actor.role,
+      },
+      createdAt: now,
+    });
+
+    saveDb(db);
+    return toAdminUserSummary(target);
+  },
+
+  getSystemSettings(userId: string | null): SystemSettingsConfig {
+    const db = ensureDbFile();
+    requirePermission(db, userId, 'settings.manage');
+    return defaultSystemSettings(db.systemSettings);
+  },
+
+  updateSystemSettings(
+    userId: string | null,
+    input: Partial<SystemSettingsConfig> & { reason: string }
+  ): SystemSettingsConfig {
+    const db = ensureDbFile();
+    const actor = requirePermission(db, userId, 'settings.manage');
+    const prev = defaultSystemSettings(db.systemSettings);
+    const next = defaultSystemSettings({
+      maxSponsoredSlots:
+        input.maxSponsoredSlots !== undefined ? input.maxSponsoredSlots : prev.maxSponsoredSlots,
+      requirePhoneForHighRisk:
+        input.requirePhoneForHighRisk !== undefined
+          ? input.requirePhoneForHighRisk
+          : prev.requirePhoneForHighRisk,
+      maintenanceBanner:
+        input.maintenanceBanner !== undefined ? input.maintenanceBanner : prev.maintenanceBanner,
+    });
+
+    db.systemSettings = next;
+    db.moderationAuditLogs.unshift({
+      id: `aud-${crypto.randomUUID().slice(0, 8)}`,
+      actorId: actor.id,
+      action: 'settings_updated',
+      targetListingId: null,
+      targetUserId: null,
+      reportId: null,
+      reason: input.reason.trim(),
+      metadata: {
+        maxSponsoredSlots: next.maxSponsoredSlots,
+        requirePhoneForHighRisk: next.requirePhoneForHighRisk,
+        maintenanceBanner: next.maintenanceBanner,
+      },
+      createdAt: new Date().toISOString(),
+    });
+    saveDb(db);
+    return next;
   },
 
   // ---- BUYER REQUESTS ("I'm looking for...") ----
