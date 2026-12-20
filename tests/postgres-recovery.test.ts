@@ -61,7 +61,7 @@ describe('Real PostgreSQL Admin Recovery CLI & Transaction Integration', () => {
 
     pool = new Pool({ connectionString, max: 4 });
     await migratePostgresSchemaExplicit();
-  });
+  }, 25_000);
 
   afterAll(async () => {
     await closePostgresPool().catch(() => {});

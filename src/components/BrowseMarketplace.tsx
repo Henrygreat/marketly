@@ -298,11 +298,11 @@ export function BrowseMarketplace({
 
       {/* Category Navigation */}
       <section aria-label="Categories">
-        <div className="no-scrollbar flex gap-2.5 overflow-x-auto pb-1">
+        <div className="no-scrollbar flex flex-nowrap gap-2.5 overflow-x-auto pb-1 lg:flex-wrap lg:justify-center lg:overflow-x-visible lg:pb-0">
           <button
             type="button"
             onClick={() => handleSelectCategory('')}
-            className={`flex shrink-0 items-center gap-2 rounded-2xl border px-4 py-2.5 text-sm font-semibold transition ${
+            className={`inline-flex shrink-0 items-center gap-2 whitespace-nowrap rounded-2xl border px-4 py-2.5 text-sm font-semibold transition ${
               category === ''
                 ? 'border-brand-600 bg-brand-600 text-white shadow-sm'
                 : 'border-surface-border bg-white text-ink hover:border-brand-300 hover:bg-brand-50/40'
@@ -318,7 +318,7 @@ export function BrowseMarketplace({
                 key={cat.slug}
                 type="button"
                 onClick={() => handleSelectCategory(cat.slug)}
-                className={`flex shrink-0 items-center gap-2 rounded-2xl border px-4 py-2.5 text-sm font-semibold transition ${
+                className={`inline-flex shrink-0 items-center gap-2 whitespace-nowrap rounded-2xl border px-4 py-2.5 text-sm font-semibold transition ${
                   active
                     ? 'border-brand-600 bg-brand-600 text-white shadow-sm'
                     : 'border-surface-border bg-white text-ink hover:border-brand-300 hover:bg-brand-50/40'
