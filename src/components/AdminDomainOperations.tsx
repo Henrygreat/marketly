@@ -2,8 +2,10 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
+import { ABROAD_CORRIDOR_NOTE } from '@/lib/abroad';
 import { PROTECTED_PAYMENT_BRANDING, PROTECTED_PAYMENT_NOTICE } from '@/lib/feature-flags';
 import { formatNaira } from '@/lib/format';
+import type { OverseasAgentProfile } from '@/lib/server/domains/abroad';
 import type { LogisticsPartner, Permission } from '@/lib/types';
 
 export function AdminDomainOperations({
@@ -16,12 +18,14 @@ export function AdminDomainOperations({
   reasonNote: string;
 }) {
   const [partners, setPartners] = useState<LogisticsPartner[]>([]);
+  const [abroadAgents, setAbroadAgents] = useState<OverseasAgentProfile[]>([]);
   const [paymentOrders, setPaymentOrders] = useState<
     Array<{ id: string; referenceType: string; totalAmountNgn: number; status: string }>
   >([]);
   const [paymentsEnabled, setPaymentsEnabled] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const canVerifyLogistics = permissions.includes('logistics.verify');
+  const canVerifyAgents = permissions.includes('verification.review');
   const canViewPayments = permissions.includes('payments.view');
 
   const loadLogistics = useCallback(async () => {
@@ -32,6 +36,15 @@ export function AdminDomainOperations({
       setPartners(data.partners ?? []);
     }
   }, [canVerifyLogistics]);
+
+  const loadAgents = useCallback(async () => {
+    if (!canVerifyAgents) return;
+    const res = await fetch('/api/abroad/agents?scope=admin', { cache: 'no-store' });
+    if (res.ok) {
+      const data = await res.json();
+      setAbroadAgents(data.agents ?? []);
+    }
+  }, [canVerifyAgents]);
 
   const loadPayments = useCallback(async () => {
     if (!canViewPayments) return;
@@ -45,8 +58,30 @@ export function AdminDomainOperations({
 
   useEffect(() => {
     if (tab === 'logistics') loadLogistics();
+    if (tab === 'abroad') loadAgents();
     if (tab === 'payments') loadPayments();
-  }, [loadLogistics, loadPayments, tab]);
+  }, [loadAgents, loadLogistics, loadPayments, tab]);
+
+  async function decideAbroadAgent(agentId: string, decision: 'APPROVED' | 'REJECTED') {
+    setNotice(null);
+    const res = await fetch('/api/abroad/agents', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'verify',
+        agentId,
+        decision,
+        reason: reasonNote.trim() || `UK agent ${decision.toLowerCase()} by verification officer.`,
+      }),
+    });
+    const d = await res.json();
+    if (!res.ok) {
+      setNotice(d.error || 'Agent review failed.');
+      return;
+    }
+    setNotice(`Purchasing agent "${d.agent.companyOrAgentName}" updated to ${decision}.`);
+    await loadAgents();
+  }
 
   async function runReconcile() {
     setNotice(null);
@@ -110,7 +145,47 @@ export function AdminDomainOperations({
         </div>
       )}
 
-      {tab === 'payments' && canViewPayments ? (
+      {tab === 'abroad' && canVerifyAgents ? (
+        <div className="space-y-3 text-xs">
+          <p className="rounded-xl bg-indigo-50 p-3 text-indigo-900">{ABROAD_CORRIDOR_NOTE}</p>
+          {abroadAgents.length === 0 ? (
+            <p className="text-ink-muted">No UK purchasing agent applications pending.</p>
+          ) : (
+            abroadAgents.map((a) => (
+              <div key={a.id} className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-surface-border bg-surface p-4">
+                <div>
+                  <p className="font-bold text-ink">
+                    {a.companyOrAgentName} ({a.status})
+                  </p>
+                  <p className="text-ink-muted">
+                    {a.baseCity}, UK • Ref: {a.ukCompanyOrIdRef}
+                  </p>
+                </div>
+                <div className="flex gap-2">
+                  {a.status !== 'APPROVED' && (
+                    <button
+                      type="button"
+                      onClick={() => decideAbroadAgent(a.id, 'APPROVED')}
+                      className="h-8 rounded-lg bg-brand-600 px-3 font-bold text-white"
+                    >
+                      Approve UK Agent
+                    </button>
+                  )}
+                  {a.status !== 'REJECTED' && (
+                    <button
+                      type="button"
+                      onClick={() => decideAbroadAgent(a.id, 'REJECTED')}
+                      className="h-8 rounded-lg border border-red-200 bg-white px-3 font-bold text-red-700"
+                    >
+                      Reject
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+      ) : tab === 'payments' && canViewPayments ? (
         <div className="space-y-3 text-xs">
           <div className="rounded-2xl border border-amber-200 bg-amber-50 p-3 text-amber-950">
             <p className="font-bold">
