@@ -130,9 +130,25 @@ export function ListingCard({
               </span>
             </div>
 
-            <div className="flex items-center justify-between border-t border-surface-border/70 pt-2 text-[11px] text-ink-muted">
-              <span className="truncate font-medium">
-                {listing.seller.businessName || listing.seller.fullName}
+            <div className="flex items-center justify-between gap-2 border-t border-surface-border/70 pt-2 text-[11px] text-ink-muted">
+              <span className="flex min-w-0 items-center gap-1.5 font-medium">
+                {listing.seller.avatarUrl ? (
+                  <span className="h-4 w-4 shrink-0 overflow-hidden rounded-full bg-brand-100 ring-1 ring-surface-border">
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={listing.seller.avatarUrl}
+                      alt={listing.seller.businessName || listing.seller.fullName}
+                      className="h-full w-full object-cover"
+                    />
+                  </span>
+                ) : (
+                  <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-brand-100 text-[9px] font-bold text-brand-700">
+                    {(listing.seller.businessName || listing.seller.fullName).charAt(0).toUpperCase()}
+                  </span>
+                )}
+                <span className="truncate">
+                  {listing.seller.businessName || listing.seller.fullName}
+                </span>
               </span>
               <div className="flex shrink-0 items-center gap-1.5">
                 {listing.seller.avgRating !== null && (

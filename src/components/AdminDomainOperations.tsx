@@ -71,7 +71,7 @@ export function AdminDomainOperations({
         action: 'verify',
         agentId,
         decision,
-        reason: reasonNote.trim() || `UK agent ${decision.toLowerCase()} by verification officer.`,
+        reason: reasonNote.trim() || `Purchasing agent ${decision.toLowerCase()} by verification officer.`,
       }),
     });
     const d = await res.json();
@@ -168,7 +168,7 @@ export function AdminDomainOperations({
                       onClick={() => decideAbroadAgent(a.id, 'APPROVED')}
                       className="h-8 rounded-lg bg-brand-600 px-3 font-bold text-white"
                     >
-                      Approve UK Agent
+                      Approve Agent
                     </button>
                   )}
                   {a.status !== 'REJECTED' && (

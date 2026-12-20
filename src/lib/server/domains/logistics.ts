@@ -1,5 +1,10 @@
 import crypto from 'node:crypto';
-import type { LogisticsCapability, ShipmentStatus } from '@/lib/logistics';
+import type {
+  DeliveryOriginCountry,
+  DeliveryScope,
+  LogisticsCapability,
+  ShipmentStatus,
+} from '@/lib/logistics';
 import { hasPermission, normalizeRole } from '@/lib/rbac';
 import { AppError } from '@/lib/server/errors';
 import { hashCode } from '@/lib/server/password';
@@ -13,6 +18,7 @@ import {
 } from '@/lib/server/store';
 import type {
   DeliveryRequest,
+  DeliveryRoutePartnerMatch,
   LogisticsCoverage,
   LogisticsPartner,
   LogisticsPartnerMember,
@@ -101,12 +107,157 @@ function mapPartner(r: DbRow): LogisticsPartner {
   };
 }
 
+function normalizeOriginCountry(
+  raw: string | null | undefined,
+  scope: DeliveryScope
+): DeliveryOriginCountry {
+  if (
+    raw === 'United Kingdom' ||
+    raw === 'United States' ||
+    raw === 'China' ||
+    raw === 'Nigeria'
+  ) {
+    return raw;
+  }
+  return scope === 'international' ? 'United Kingdom' : 'Nigeria';
+}
+
+function mapCoverage(r: DbRow): LogisticsCoverage {
+  return {
+    id: r.id,
+    partnerId: r.partner_id,
+    originCountry:
+      r.origin_country === 'United Kingdom' ||
+      r.origin_country === 'United States' ||
+      r.origin_country === 'China'
+        ? r.origin_country
+        : 'Nigeria',
+    originState: r.origin_state,
+    originCity: r.origin_city ?? '',
+    destinationState: r.destination_state,
+    destinationCity: r.destination_city ?? '',
+    routeType: r.route_type,
+    estimatedHours: Number(r.estimated_hours ?? 48),
+    isActive: Boolean(r.is_active),
+  };
+}
+
+export function matchApprovedPartnersToRoute(
+  route: {
+    scope: DeliveryScope;
+    originCountry: DeliveryOriginCountry;
+    pickupState: string;
+    destinationState: string;
+    weightKg: number;
+  },
+  partners: LogisticsPartner[],
+  coverageRows: LogisticsCoverage[]
+): DeliveryRoutePartnerMatch[] {
+  const matches: DeliveryRoutePartnerMatch[] = [];
+  const pickupLower = route.pickupState.trim().toLowerCase();
+  const destLower = route.destinationState.trim().toLowerCase();
+  const originLower = route.originCountry.trim().toLowerCase();
+
+  for (const partner of partners) {
+    if (partner.status !== 'APPROVED') continue;
+    if (partner.maxWeightKg > 0 && route.weightKg > partner.maxWeightKg) continue;
+
+    const routes = coverageRows.filter((c) => c.partnerId === partner.id && c.isActive);
+
+    if (route.scope === 'international') {
+      if (!partner.serviceCapabilities.includes('INTERNATIONAL')) continue;
+      const intlMatch = routes.find(
+        (c) =>
+          c.routeType === 'INTERNATIONAL' &&
+          (c.originCountry.toLowerCase() === originLower ||
+            c.originState.trim().toLowerCase() === originLower)
+      );
+      if (intlMatch) {
+        matches.push({
+          id: partner.id,
+          companyName: partner.companyName,
+          slug: partner.slug,
+          estimatedHours: intlMatch.estimatedHours,
+          customsCapable: partner.customsCapable,
+        });
+      }
+      continue;
+    }
+
+    const domesticRoutes = routes.filter(
+      (c) => c.routeType !== 'INTERNATIONAL' && c.originCountry === 'Nigeria'
+    );
+    const sameState = pickupLower === destLower;
+
+    if (domesticRoutes.length > 0) {
+      const hit = domesticRoutes.find((c) => {
+        const o = c.originState.trim().toLowerCase();
+        const d = c.destinationState.trim().toLowerCase();
+        return (o === pickupLower || o === 'all') && (d === destLower || d === 'all');
+      });
+      if (hit) {
+        matches.push({
+          id: partner.id,
+          companyName: partner.companyName,
+          slug: partner.slug,
+          estimatedHours: hit.estimatedHours,
+          customsCapable: partner.customsCapable,
+        });
+      }
+    } else if (
+      sameState
+        ? partner.serviceCapabilities.includes('SAME_CITY') ||
+          partner.serviceCapabilities.includes('SCHEDULED') ||
+          partner.serviceCapabilities.includes('HEAVY_ITEM')
+        : partner.serviceCapabilities.includes('INTERSTATE') ||
+          partner.serviceCapabilities.includes('HEAVY_ITEM')
+    ) {
+      matches.push({
+        id: partner.id,
+        companyName: partner.companyName,
+        slug: partner.slug,
+        estimatedHours: null,
+        customsCapable: partner.customsCapable,
+      });
+    }
+  }
+
+  return matches;
+}
+
+function attachRouteMatches(
+  req: DeliveryRequest,
+  partners: LogisticsPartner[],
+  coverageRows: LogisticsCoverage[]
+): DeliveryRequest {
+  const matchingPartners = matchApprovedPartnersToRoute(
+    {
+      scope: req.scope,
+      originCountry: req.originCountry,
+      pickupState: req.pickupState,
+      destinationState: req.destinationState,
+      weightKg: req.weightKg,
+    },
+    partners,
+    coverageRows
+  );
+  return {
+    ...req,
+    matchingPartners,
+    coverageStatus: matchingPartners.length > 0 ? 'MATCHED' : 'AWAITING_PROVIDER',
+  };
+}
+
 function mapRequest(r: DbRow, canSeeExactAddresses: boolean): DeliveryRequest {
+  const scope: DeliveryScope = r.scope === 'international' ? 'international' : 'within_nigeria';
+  const originCountry = normalizeOriginCountry(r.origin_country, scope);
   return {
     id: r.id,
     customerId: r.customer_id,
     referenceType: r.reference_type,
     referenceId: r.reference_id ?? null,
+    scope,
+    originCountry,
     pickupState: r.pickup_state,
     pickupCity: r.pickup_city,
     pickupArea: r.pickup_area,
@@ -116,6 +267,7 @@ function mapRequest(r: DbRow, canSeeExactAddresses: boolean): DeliveryRequest {
     destinationArea: r.destination_area,
     exactDestinationAddress: canSeeExactAddresses ? r.exact_destination_address : null,
     parcelCategory: r.parcel_category,
+    itemDescription: r.item_description ?? '',
     weightKg: Number(r.weight_kg ?? 1),
     dimensionsCm: r.dimensions_cm ?? '',
     declaredValueNgn: Number(r.declared_value_ngn ?? 0),
@@ -217,6 +369,7 @@ export interface RegisterPartnerInput {
   pricingModel: string;
   lossDamagePolicy: string;
   routes?: Array<{
+    originCountry?: DeliveryOriginCountry;
     originState: string;
     originCity?: string;
     destinationState: string;
@@ -279,13 +432,21 @@ export const logisticsStore = {
           [`lpm-${crypto.randomUUID().slice(0, 8)}`, partnerId, owner.id]
         );
         for (const rt of input.routes ?? []) {
+          const covOriginCountry: DeliveryOriginCountry =
+            rt.originCountry ??
+            (rt.originState === 'United Kingdom' ||
+            rt.originState === 'United States' ||
+            rt.originState === 'China'
+              ? rt.originState
+              : 'Nigeria');
           await client.query(
             `insert into public.logistics_coverage (
-              id, partner_id, origin_state, origin_city, destination_state, destination_city, route_type, estimated_hours
-            ) values ($1,$2,$3,$4,$5,$6,$7,$8)`,
+              id, partner_id, origin_country, origin_state, origin_city, destination_state, destination_city, route_type, estimated_hours
+            ) values ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
             [
               `lcov-${crypto.randomUUID().slice(0, 8)}`,
               partnerId,
+              covOriginCountry,
               rt.originState,
               rt.originCity ?? '',
               rt.destinationState,
@@ -352,9 +513,17 @@ export const logisticsStore = {
       createdAt: now,
     });
     for (const rt of input.routes ?? []) {
+      const covOriginCountry: DeliveryOriginCountry =
+        rt.originCountry ??
+        (rt.originState === 'United Kingdom' ||
+        rt.originState === 'United States' ||
+        rt.originState === 'China'
+          ? rt.originState
+          : 'Nigeria');
       s.logisticsCoverage.push({
         id: `lcov-${crypto.randomUUID().slice(0, 8)}`,
         partnerId,
+        originCountry: covOriginCountry,
         originState: rt.originState,
         originCity: rt.originCity ?? '',
         destinationState: rt.destinationState,
@@ -609,11 +778,54 @@ export const logisticsStore = {
     return s.logisticsPartners.filter((p) => p.status === 'APPROVED');
   },
 
+  async checkRouteCoverage(route: {
+    scope: DeliveryScope;
+    originCountry: DeliveryOriginCountry;
+    pickupState: string;
+    destinationState: string;
+    weightKg?: number;
+  }): Promise<{
+    matchingPartners: DeliveryRoutePartnerMatch[];
+    coverageStatus: 'MATCHED' | 'AWAITING_PROVIDER';
+  }> {
+    const weight = route.weightKg ?? 1;
+    if (isPostgresEnabled()) {
+      const pool = await ensurePostgresReady();
+      const [pRes, cRes] = await Promise.all([
+        pool.query("select * from public.logistics_partners where status = 'APPROVED'"),
+        pool.query('select * from public.logistics_coverage where is_active = true'),
+      ]);
+      const matchingPartners = matchApprovedPartnersToRoute(
+        { ...route, weightKg: weight },
+        pRes.rows.map(mapPartner),
+        cRes.rows.map(mapCoverage)
+      );
+      return {
+        matchingPartners,
+        coverageStatus: matchingPartners.length > 0 ? 'MATCHED' : 'AWAITING_PROVIDER',
+      };
+    }
+
+    const db = readLocalDb();
+    const s = slice(db);
+    const matchingPartners = matchApprovedPartnersToRoute(
+      { ...route, weightKg: weight },
+      s.logisticsPartners,
+      s.logisticsCoverage
+    );
+    return {
+      matchingPartners,
+      coverageStatus: matchingPartners.length > 0 ? 'MATCHED' : 'AWAITING_PROVIDER',
+    };
+  },
+
   async createDeliveryRequest(
     userId: string | null,
     input: {
       referenceType: 'LISTING' | 'JOB_POST' | 'ABROAD_REQUEST' | 'STANDALONE';
       referenceId?: string | null;
+      scope?: DeliveryScope;
+      originCountry?: DeliveryOriginCountry;
       pickupState: string;
       pickupCity: string;
       pickupArea: string;
@@ -623,6 +835,7 @@ export const logisticsStore = {
       destinationArea: string;
       exactDestinationAddress: string;
       parcelCategory: string;
+      itemDescription?: string;
       weightKg: number;
       dimensionsCm?: string;
       declaredValueNgn: number;
@@ -634,32 +847,46 @@ export const logisticsStore = {
       specialInstructions?: string;
     }
   ): Promise<DeliveryRequest> {
+    const scope: DeliveryScope = input.scope === 'international' ? 'international' : 'within_nigeria';
+    const originCountry = normalizeOriginCountry(input.originCountry, scope);
+    if (scope === 'international' && originCountry === 'Nigeria') {
+      throw new AppError(
+        'International shipping requires selecting United Kingdom, United States, or China as the origin country.',
+        400
+      );
+    }
+
     if (isPostgresEnabled()) {
       const pool = await ensurePostgresReady();
       const customer = await requireActivePostgresUser(pool, userId);
       const id = `deliv-${crypto.randomUUID().slice(0, 8)}`;
       const ins = await pool.query(
         `insert into public.delivery_requests (
-          id, customer_id, reference_type, reference_id, pickup_state, pickup_city, pickup_area, exact_pickup_address,
-          destination_state, destination_city, destination_area, exact_destination_address, parcel_category,
-          weight_kg, dimensions_cm, declared_value_ngn, is_fragile_or_high_value, preferred_collection_date,
-          urgency, insurance_required, photos, special_instructions, status
-        ) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,'QUOTE_REQUESTED')
+          id, customer_id, reference_type, reference_id, scope, origin_country,
+          pickup_state, pickup_city, pickup_area, exact_pickup_address,
+          destination_state, destination_city, destination_area, exact_destination_address,
+          parcel_category, item_description, weight_kg, dimensions_cm, declared_value_ngn,
+          is_fragile_or_high_value, preferred_collection_date, urgency, insurance_required,
+          photos, special_instructions, status
+        ) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,'QUOTE_REQUESTED')
         returning *`,
         [
           id,
           customer.id,
           input.referenceType,
           input.referenceId ?? null,
-          input.pickupState,
-          input.pickupCity,
+          scope,
+          originCountry,
+          input.pickupState.trim(),
+          input.pickupCity.trim(),
           input.pickupArea.trim(),
           input.exactPickupAddress.trim(),
-          input.destinationState,
-          input.destinationCity,
+          input.destinationState.trim(),
+          input.destinationCity.trim(),
           input.destinationArea.trim(),
           input.exactDestinationAddress.trim(),
           input.parcelCategory.trim(),
+          input.itemDescription?.trim() ?? '',
           input.weightKg,
           input.dimensionsCm?.trim() ?? '',
           input.declaredValueNgn,
@@ -671,7 +898,15 @@ export const logisticsStore = {
           input.specialInstructions?.trim() ?? '',
         ]
       );
-      return mapRequest(ins.rows[0], true);
+      const base = mapRequest(ins.rows[0], true);
+      const cov = await this.checkRouteCoverage({
+        scope: base.scope,
+        originCountry: base.originCountry,
+        pickupState: base.pickupState,
+        destinationState: base.destinationState,
+        weightKg: base.weightKg,
+      });
+      return { ...base, ...cov };
     }
 
     const db = readLocalDb();
@@ -683,15 +918,18 @@ export const logisticsStore = {
       customerId: customer.id,
       referenceType: input.referenceType,
       referenceId: input.referenceId ?? null,
-      pickupState: input.pickupState,
-      pickupCity: input.pickupCity,
+      scope,
+      originCountry,
+      pickupState: input.pickupState.trim(),
+      pickupCity: input.pickupCity.trim(),
       pickupArea: input.pickupArea.trim(),
       exactPickupAddress: input.exactPickupAddress.trim(),
-      destinationState: input.destinationState,
-      destinationCity: input.destinationCity,
+      destinationState: input.destinationState.trim(),
+      destinationCity: input.destinationCity.trim(),
       destinationArea: input.destinationArea.trim(),
       exactDestinationAddress: input.exactDestinationAddress.trim(),
       parcelCategory: input.parcelCategory.trim(),
+      itemDescription: input.itemDescription?.trim() ?? '',
       weightKg: input.weightKg,
       dimensionsCm: input.dimensionsCm?.trim() ?? '',
       declaredValueNgn: input.declaredValueNgn,
@@ -709,19 +947,26 @@ export const logisticsStore = {
     };
     s.deliveryRequests.unshift(req);
     writeLocalDb(db);
-    return req;
+    return attachRouteMatches(req, s.logisticsPartners, s.logisticsCoverage);
   },
 
   async listRequests(userId: string | null, scope: 'mine' | 'open_for_partners') {
     if (isPostgresEnabled()) {
       const pool = await ensurePostgresReady();
       const viewer = await requireActivePostgresUser(pool, userId);
+      const [pRes, cRes] = await Promise.all([
+        pool.query("select * from public.logistics_partners where status = 'APPROVED'"),
+        pool.query('select * from public.logistics_coverage where is_active = true'),
+      ]);
+      const approvedPartners = pRes.rows.map(mapPartner);
+      const activeCoverage = cRes.rows.map(mapCoverage);
+
       if (scope === 'mine') {
         const res = await pool.query(
           'select * from public.delivery_requests where customer_id = $1::text order by created_at desc',
           [viewer.id]
         );
-        return res.rows.map((r) => mapRequest(r, true));
+        return res.rows.map((r) => attachRouteMatches(mapRequest(r, true), approvedPartners, activeCoverage));
       }
       // Verify caller belongs to at least one APPROVED partner org
       const memRes = await pool.query(
@@ -741,9 +986,13 @@ export const logisticsStore = {
         [Array.from(partnerIds)]
       );
       return res.rows.map((r) =>
-        mapRequest(
-          r,
-          r.customer_id === viewer.id || Boolean(r.appointed_partner_id && partnerIds.has(r.appointed_partner_id))
+        attachRouteMatches(
+          mapRequest(
+            r,
+            r.customer_id === viewer.id || Boolean(r.appointed_partner_id && partnerIds.has(r.appointed_partner_id))
+          ),
+          approvedPartners,
+          activeCoverage
         )
       );
     }
@@ -751,8 +1000,20 @@ export const logisticsStore = {
     const db = readLocalDb();
     const viewer = requireActiveLocalProfile(db, userId);
     const s = slice(db);
+    const normalizeLocalReq = (r: DeliveryRequest): DeliveryRequest => ({
+      ...r,
+      scope: r.scope === 'international' ? 'international' : 'within_nigeria',
+      originCountry: normalizeOriginCountry(
+        r.originCountry,
+        r.scope === 'international' ? 'international' : 'within_nigeria'
+      ),
+      itemDescription: r.itemDescription ?? '',
+    });
+
     if (scope === 'mine') {
-      return s.deliveryRequests.filter((r) => r.customerId === viewer.id);
+      return s.deliveryRequests
+        .filter((r) => r.customerId === viewer.id)
+        .map((r) => attachRouteMatches(normalizeLocalReq(r), s.logisticsPartners, s.logisticsCoverage));
     }
     const approvedPartnerIds = new Set(
       s.logisticsPartnerMembers
@@ -765,7 +1026,13 @@ export const logisticsStore = {
     }
     return s.deliveryRequests
       .filter((r) => r.status === 'QUOTE_REQUESTED' || (r.appointedPartnerId && approvedPartnerIds.has(r.appointedPartnerId)))
-      .map((r) => sanitizeLocalRequest(r, viewer.id, false, approvedPartnerIds));
+      .map((r) =>
+        attachRouteMatches(
+          sanitizeLocalRequest(normalizeLocalReq(r), viewer.id, false, approvedPartnerIds),
+          s.logisticsPartners,
+          s.logisticsCoverage
+        )
+      );
   },
 
   async getRequestDetail(requestId: string, userId: string | null) {
@@ -778,12 +1045,16 @@ export const logisticsStore = {
       const reqRow = rRes.rows[0];
       if (!reqRow) return null;
 
-      const memRes = await pool.query(
-        `select lp.id, lp.status from public.logistics_partners lp
-         join public.logistics_partner_members m on m.partner_id = lp.id
-         where m.user_id = $1::text and m.is_active = true`,
-        [viewer.id]
-      );
+      const [memRes, pRes, cRes] = await Promise.all([
+        pool.query(
+          `select lp.id, lp.status from public.logistics_partners lp
+           join public.logistics_partner_members m on m.partner_id = lp.id
+           where m.user_id = $1::text and m.is_active = true`,
+          [viewer.id]
+        ),
+        pool.query("select * from public.logistics_partners where status = 'APPROVED'"),
+        pool.query('select * from public.logistics_coverage where is_active = true'),
+      ]);
       const viewerPartnerIds = new Set(memRes.rows.map((m) => String(m.id)));
       const hasApprovedMembership = memRes.rows.some((m) => m.status === 'APPROVED');
       const isStaff =
@@ -815,7 +1086,11 @@ export const logisticsStore = {
         .map(mapQuote);
 
       return {
-        request: mapRequest(reqRow, canSeeAddress),
+        request: attachRouteMatches(
+          mapRequest(reqRow, canSeeAddress),
+          pRes.rows.map(mapPartner),
+          cRes.rows.map(mapCoverage)
+        ),
         quotes,
         shipment: shipRes.rows[0] ? mapShipment(shipRes.rows[0], isCustomer) : null,
       };
@@ -841,7 +1116,20 @@ export const logisticsStore = {
       throw new AppError('Forbidden: only the customer or an approved partner may access this delivery request.', 403);
     }
 
-    const safeReq = sanitizeLocalRequest(req, viewer.id, isStaff, viewerPartnerIds);
+    const normalizedReq: DeliveryRequest = {
+      ...req,
+      scope: req.scope === 'international' ? 'international' : 'within_nigeria',
+      originCountry: normalizeOriginCountry(
+        req.originCountry,
+        req.scope === 'international' ? 'international' : 'within_nigeria'
+      ),
+      itemDescription: req.itemDescription ?? '',
+    };
+    const safeReq = attachRouteMatches(
+      sanitizeLocalRequest(normalizedReq, viewer.id, isStaff, viewerPartnerIds),
+      s.logisticsPartners,
+      s.logisticsCoverage
+    );
     const quotes = s.logisticsQuotes
       .filter((q) => q.requestId === req.id && (isCustomer || isStaff || viewerPartnerIds.has(q.partnerId)))
       .map((q) => ({

@@ -68,7 +68,7 @@ export default function AbroadRequestDetailPage() {
       setNotice(d.error || 'Could not submit quote.');
       return;
     }
-    setNotice('Itemised UK-to-Nigeria quote submitted.');
+      setNotice(`Itemised ${request?.purchaseCountry || 'Abroad'}-to-Nigeria quote submitted.`);
     await load();
   }
 
@@ -83,7 +83,7 @@ export default function AbroadRequestDetailPage() {
       setNotice(d.error || 'Could not accept quote.');
       return;
     }
-    setNotice('UK Purchasing Agent selected.');
+    setNotice('Purchasing agent selected.');
     await load();
   }
 
@@ -116,11 +116,36 @@ export default function AbroadRequestDetailPage() {
             </span>
             <h1 className="mt-2 font-display text-2xl font-bold text-ink">{request.productName}</h1>
             <p className="mt-1 text-xs text-ink-muted">
-              {request.brand} {request.model} • Condition: {request.condition} • Budget: {formatNaira(request.maxBudgetNgn)}
+              {request.brand} {request.model} • Qty: {request.quantity ?? 1} • Condition: {request.condition} • Budget: {formatNaira(request.maxBudgetNgn)}
             </p>
+            {request.productUrl && (
+              <p className="mt-1 text-xs">
+                <a
+                  href={request.productUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="font-semibold text-brand-700 hover:underline"
+                >
+                  View Reference Product Link →
+                </a>
+              </p>
+            )}
           </div>
           <span className="rounded-full bg-ink px-3 py-1 text-xs font-bold text-white">{request.status}</span>
         </div>
+        {request.photos && request.photos.length > 0 && (
+          <div className="mt-3 flex flex-wrap gap-2">
+            {request.photos.map((url) => (
+              /* eslint-disable-next-line @next/next/no-img-element */
+              <img
+                key={url}
+                src={url}
+                alt={request.productName}
+                className="h-20 w-20 rounded-xl border border-surface-border object-cover"
+              />
+            ))}
+          </div>
+        )}
         {request.specifications && (
           <p className="mt-3 text-sm text-ink-muted">{request.specifications}</p>
         )}
@@ -135,7 +160,7 @@ export default function AbroadRequestDetailPage() {
           Landed Cost Quotations ({quotes.length})
         </h2>
         {quotes.length === 0 ? (
-          <p className="text-xs text-ink-muted">No UK agent quotes yet.</p>
+          <p className="text-xs text-ink-muted">No purchasing agent quotes yet.</p>
         ) : (
           quotes.map((q) => (
             <div key={q.id} className="space-y-2 rounded-2xl border border-surface-border bg-surface p-4 text-xs">
@@ -156,7 +181,7 @@ export default function AbroadRequestDetailPage() {
                   onClick={() => acceptQuote(q.id)}
                   className="h-8 rounded-lg bg-brand-600 px-3 font-bold text-white"
                 >
-                  Select UK Purchasing Agent
+                  Select Purchasing Agent
                 </button>
               )}
             </div>
@@ -185,7 +210,7 @@ export default function AbroadRequestDetailPage() {
 
       {evidence.length > 0 && (
         <section className="space-y-2 rounded-3xl border border-surface-border bg-white p-6 shadow-card">
-          <h2 className="font-display text-lg font-bold text-ink">UK Merchant Receipts ({evidence.length})</h2>
+          <h2 className="font-display text-lg font-bold text-ink">Overseas Merchant Receipts ({evidence.length})</h2>
           {evidence.map((ev) => (
             <div key={ev.id} className="rounded-2xl border border-surface-border bg-surface p-4 text-xs">
               Receipt #{ev.receiptNumber} • £{ev.amountPaidGbp} GBP • Date: {ev.purchaseDate}
@@ -200,7 +225,7 @@ export default function AbroadRequestDetailPage() {
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 text-xs">
             <input type="number" required value={productPrice} onChange={(e) => setProductPrice(e.target.value)} placeholder="Item (₦)" className="h-9 rounded-xl border border-surface-border bg-surface px-3" />
             <input type="number" value={agentFee} onChange={(e) => setAgentFee(e.target.value)} placeholder="Agent Fee (₦)" className="h-9 rounded-xl border border-surface-border bg-surface px-3" />
-            <input type="number" value={shippingFee} onChange={(e) => setShippingFee(e.target.value)} placeholder="UK-NG Air Freight (₦)" className="h-9 rounded-xl border border-surface-border bg-surface px-3" />
+            <input type="number" value={shippingFee} onChange={(e) => setShippingFee(e.target.value)} placeholder="Intl Air Freight (₦)" className="h-9 rounded-xl border border-surface-border bg-surface px-3" />
             <input type="number" value={customsEst} onChange={(e) => setCustomsEst(e.target.value)} placeholder="Est. Customs (₦)" className="h-9 rounded-xl border border-surface-border bg-surface px-3" />
           </div>
           <input type="text" value={deliveryEst} onChange={(e) => setDeliveryEst(e.target.value)} className="h-9 w-full rounded-xl border border-surface-border bg-surface px-3 text-xs" />

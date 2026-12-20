@@ -16,24 +16,26 @@ import {
   ShieldAlert,
   Truck,
   User,
-  Users,
   Wrench,
+  Menu,
+  X,
 } from 'lucide-react';
-import { hasAnyAdminAccess, hasPermission } from '@/lib/rbac';
+import { hasAnyAdminAccess } from '@/lib/rbac';
 import { useAuth } from './AuthProvider';
 
 const POST_MENU_ITEMS = [
   { href: '/sell', label: 'Sell an item', desc: 'List a phone, car, property or good', icon: Package },
   { href: '/account/services', label: 'Offer a service', desc: 'Publish Rundjob services & rates', icon: Wrench },
   { href: '/post-job', label: 'Post a job', desc: 'Get quotes from verified pros', icon: Briefcase },
-  { href: '/logistics', label: 'Request delivery', desc: 'Local, interstate & heavy shipping', icon: Truck },
-  { href: '/abroad/post', label: 'Request from abroad', desc: 'UK-to-Nigeria sourced items', icon: Plane },
+  { href: '/logistics', label: 'Request delivery', desc: 'Local, interstate and international shipping.', icon: Truck },
+  { href: '/abroad', label: 'Request from abroad', desc: 'Get help buying items from the UK, USA or China.', icon: Plane },
 ];
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const { user, unreadAlerts, conversationCount, backend } = useAuth();
   const [postMenuOpen, setPostMenuOpen] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   useEffect(() => {
     if (!postMenuOpen) return;
@@ -138,30 +140,27 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   </span>
                 )}
               </Link>
+              <Link
+                href="/abroad"
+                className={`whitespace-nowrap rounded-lg px-2.5 py-2 text-xs font-semibold transition xl:text-sm ${
+                  pathname.startsWith('/abroad')
+                    ? 'bg-brand-50 text-brand-700'
+                    : 'text-ink-muted hover:bg-surface-muted hover:text-ink'
+                }`}
+              >
+                Request from abroad
+              </Link>
               {hasAnyAdminAccess(user?.role) && (
                 <Link
                   href="/admin"
                   className={`inline-flex items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-2 text-xs font-semibold transition xl:text-sm ${
-                    pathname.startsWith('/admin') && !pathname.startsWith('/admin/administrators')
+                    pathname.startsWith('/admin')
                       ? 'bg-accent-50 text-accent-700'
                       : 'text-ink-muted hover:bg-surface-muted hover:text-ink'
                   }`}
                 >
                   <ShieldAlert className="h-3.5 w-3.5" />
                   Admin
-                </Link>
-              )}
-              {hasPermission(user?.role, 'admins.manage') && (
-                <Link
-                  href="/admin/administrators"
-                  className={`inline-flex items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-2 text-xs font-semibold transition xl:text-sm ${
-                    pathname.startsWith('/admin/administrators')
-                      ? 'bg-brand-50 text-brand-700'
-                      : 'text-ink-muted hover:bg-surface-muted hover:text-ink'
-                  }`}
-                >
-                  <Users className="h-3.5 w-3.5" />
-                  Admins
                 </Link>
               )}
             </nav>
@@ -239,15 +238,105 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               href="/account"
               className="inline-flex items-center gap-2 rounded-xl border border-surface-border bg-white px-2.5 py-2 text-sm font-medium text-ink transition hover:bg-surface-muted"
             >
-              <span className="flex h-6 w-6 items-center justify-center rounded-full bg-brand-100 text-xs font-bold text-brand-700">
-                {user ? user.fullName.charAt(0).toUpperCase() : <User className="h-3.5 w-3.5" />}
-              </span>
+              {user?.avatarUrl ? (
+                <span className="h-6 w-6 shrink-0 overflow-hidden rounded-full bg-brand-100 ring-1 ring-surface-border">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={user.avatarUrl}
+                    alt={user.fullName}
+                    className="h-full w-full object-cover"
+                  />
+                </span>
+              ) : (
+                <span className="flex h-6 w-6 items-center justify-center rounded-full bg-brand-100 text-xs font-bold text-brand-700">
+                  {user ? user.fullName.charAt(0).toUpperCase() : <User className="h-3.5 w-3.5" />}
+                </span>
+              )}
               <span className="hidden max-w-[100px] truncate sm:inline">
                 {user ? user.fullName.split(' ')[0] : 'Sign In'}
               </span>
             </Link>
+            <button
+              type="button"
+              aria-label={mobileMenuOpen ? 'Close menu' : 'Open menu'}
+              aria-expanded={mobileMenuOpen}
+              onClick={() => {
+                setMobileMenuOpen((v) => !v);
+                setPostMenuOpen(false);
+              }}
+              className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-surface-border bg-white text-ink transition hover:bg-surface-muted lg:hidden"
+            >
+              {mobileMenuOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
+            </button>
           </div>
         </div>
+        {mobileMenuOpen && (
+          <nav
+            aria-label="Mobile menu"
+            className="border-t border-surface-border bg-white px-4 py-3 lg:hidden"
+          >
+            <div className="mx-auto max-w-7xl space-y-1.5 text-sm">
+              <Link
+                href="/"
+                onClick={() => setMobileMenuOpen(false)}
+                className="block rounded-xl px-3 py-2 font-semibold text-ink hover:bg-surface-muted"
+              >
+                Buy &amp; Sell
+              </Link>
+              <Link
+                href="/services"
+                onClick={() => setMobileMenuOpen(false)}
+                className="block rounded-xl px-3 py-2 font-semibold text-ink hover:bg-surface-muted"
+              >
+                Find a Professional
+              </Link>
+              <Link
+                href="/post-job"
+                onClick={() => setMobileMenuOpen(false)}
+                className="block rounded-xl px-3 py-2 font-semibold text-ink hover:bg-surface-muted"
+              >
+                Post a Job
+              </Link>
+              <Link
+                href="/abroad"
+                onClick={() => setMobileMenuOpen(false)}
+                className="block rounded-xl px-3 py-2 hover:bg-surface-muted"
+              >
+                <span className="block font-semibold text-ink">Request from abroad</span>
+                <span className="block text-xs text-ink-muted">
+                  Get help buying items from the UK, USA or China.
+                </span>
+              </Link>
+              <Link
+                href="/logistics"
+                onClick={() => setMobileMenuOpen(false)}
+                className="block rounded-xl px-3 py-2 hover:bg-surface-muted"
+              >
+                <span className="block font-semibold text-ink">Request delivery</span>
+                <span className="block text-xs text-ink-muted">
+                  Local, interstate and international shipping.
+                </span>
+              </Link>
+              <Link
+                href="/requests"
+                onClick={() => setMobileMenuOpen(false)}
+                className="block rounded-xl px-3 py-2 font-semibold text-ink hover:bg-surface-muted"
+              >
+                Buyer Requests
+              </Link>
+              {hasAnyAdminAccess(user?.role) && (
+                <Link
+                  href="/admin"
+                  onClick={() => setMobileMenuOpen(false)}
+                  className="flex items-center gap-2 rounded-xl bg-accent-50 px-3 py-2 font-semibold text-accent-800"
+                >
+                  <ShieldAlert className="h-4 w-4" />
+                  Admin
+                </Link>
+              )}
+            </div>
+          </nav>
+        )}
       </header>
 
       <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-5 sm:px-6">{children}</main>

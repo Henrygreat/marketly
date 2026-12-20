@@ -87,7 +87,7 @@ function authHeaders(userId: string) {
 
 describe('Phase 5 — Marketly Abroad UK-to-Nigeria (Feature-Flagged)', () => {
   beforeEach(() => {
-    delete process.env.MARKETLY_ENABLE_ABROAD;
+    process.env.MARKETLY_ENABLE_ABROAD = 'false';
     if (fs.existsSync(DB_FILE)) fs.unlinkSync(DB_FILE);
     localStore.searchListings({});
   });

@@ -7,7 +7,7 @@ export function isProtectedPaymentsEnabled(
 export function isAbroadEnabled(
   env: Record<string, string | undefined> = process.env
 ): boolean {
-  return env.MARKETLY_ENABLE_ABROAD === 'true';
+  return env.MARKETLY_ENABLE_ABROAD !== 'false';
 }
 
 export const PROTECTED_PAYMENT_BRANDING = 'Marketly Protected Payment';

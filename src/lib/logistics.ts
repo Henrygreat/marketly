@@ -1,3 +1,21 @@
+export const DELIVERY_SCOPES = ['within_nigeria', 'international'] as const;
+export type DeliveryScope = (typeof DELIVERY_SCOPES)[number];
+
+export const INTERNATIONAL_DELIVERY_ORIGINS = [
+  'United Kingdom',
+  'United States',
+  'China',
+] as const;
+export type InternationalDeliveryOrigin = (typeof INTERNATIONAL_DELIVERY_ORIGINS)[number];
+
+export const ALL_DELIVERY_ORIGIN_COUNTRIES = [
+  'Nigeria',
+  'United Kingdom',
+  'United States',
+  'China',
+] as const;
+export type DeliveryOriginCountry = (typeof ALL_DELIVERY_ORIGIN_COUNTRIES)[number];
+
 export const LOGISTICS_CAPABILITIES = [
   { value: 'SAME_CITY', label: 'Same-City Delivery' },
   { value: 'SCHEDULED', label: 'Scheduled Delivery' },

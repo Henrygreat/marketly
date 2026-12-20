@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { Award, Briefcase, MapPin, Star, Zap } from 'lucide-react';
+import { UserAvatar } from '@/components/UserAvatar';
 import { VerificationBadges } from '@/components/VerificationBadges';
 import { formatNaira, formatRelativeTime } from '@/lib/format';
 import { getPricingTypeLabel, getServiceCategoryLabel } from '@/lib/jobs-services';
@@ -56,10 +57,19 @@ export default function ProviderPublicProfilePage() {
               <Briefcase className="h-3.5 w-3.5" />
               Rundjob Verified Skills Profile
             </span>
-            <h1 className="mt-2 font-display text-2xl font-bold text-ink sm:text-3xl">
-              {provider.user?.businessName || provider.user?.fullName || provider.headline}
-            </h1>
-            <p className="mt-1 text-sm font-medium text-brand-700">{provider.headline}</p>
+            <div className="mt-2 flex items-center gap-3">
+              <UserAvatar
+                src={provider.user?.avatarUrl}
+                name={provider.user?.businessName || provider.user?.fullName || provider.headline}
+                size="lg"
+              />
+              <div>
+                <h1 className="font-display text-2xl font-bold text-ink sm:text-3xl">
+                  {provider.user?.businessName || provider.user?.fullName || provider.headline}
+                </h1>
+                <p className="mt-0.5 text-sm font-medium text-brand-700">{provider.headline}</p>
+              </div>
+            </div>
             {provider.user && (
               <div className="mt-3">
                 <VerificationBadges

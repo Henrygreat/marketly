@@ -1256,6 +1256,22 @@ export const postgresStore = {
     return mapProfile(rows[0]);
   },
 
+  async updateOwnAvatar(userId: string | null, avatarUrl: string | null): Promise<Profile> {
+    const pool = await ensurePostgresReady();
+    const current = await requireActiveUser(pool, userId);
+    // Updates avatar_url only; never touches verification columns
+    const { rows } = await pool.query(
+      `update public.profiles
+       set avatar_url = $2::text,
+           last_active_at = now(),
+           updated_at = now()
+       where id = $1::text
+       returning *`,
+      [current.id, avatarUrl]
+    );
+    return mapProfile(rows[0]);
+  },
+
   async setExternalVerificationStatus(input: {
     userId?: string;
     email?: string;

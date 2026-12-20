@@ -13,6 +13,7 @@ import { formatMemberSince, formatRelativeTime } from '@/lib/format';
 import { getCurrentUserId } from '@/lib/server/auth';
 import { getStore } from '@/lib/server/repository';
 import { StorefrontClient } from '@/components/StorefrontClient';
+import { UserAvatar } from '@/components/UserAvatar';
 import { VerificationBadges } from '@/components/VerificationBadges';
 
 export const dynamic = 'force-dynamic';
@@ -33,9 +34,16 @@ export default async function StorefrontPage({ params }: { params: { slug: strin
               <Store className="h-3.5 w-3.5" />
               Verified Merchant Storefront
             </div>
-            <h1 className="font-display text-3xl font-bold text-ink">
-              {seller.businessName || seller.fullName}
-            </h1>
+            <div className="flex items-center gap-4">
+              <UserAvatar
+                src={seller.avatarUrl}
+                name={seller.businessName || seller.fullName}
+                size="xl"
+              />
+              <h1 className="font-display text-3xl font-bold text-ink">
+                {seller.businessName || seller.fullName}
+              </h1>
+            </div>
             {seller.businessBio && (
               <p className="max-w-2xl text-sm text-ink-muted">{seller.businessBio}</p>
             )}

@@ -4,7 +4,12 @@ import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { Building2, ShieldCheck, Truck } from 'lucide-react';
 import { useAuth } from '@/components/AuthProvider';
-import { LOGISTICS_CAPABILITIES, type LogisticsCapability } from '@/lib/logistics';
+import {
+  INTERNATIONAL_DELIVERY_ORIGINS,
+  LOGISTICS_CAPABILITIES,
+  type InternationalDeliveryOrigin,
+  type LogisticsCapability,
+} from '@/lib/logistics';
 import type { LogisticsPartner } from '@/lib/types';
 
 export default function LogisticsPartnersPage() {
@@ -21,6 +26,7 @@ export default function LogisticsPartnersPage() {
   const [vehicleTypesText, setVehicleTypesText] = useState('Dispatch Bikes, Cargo Vans');
   const [capabilities, setCapabilities] = useState<LogisticsCapability[]>(['SAME_CITY', 'INTERSTATE']);
   const [customsCapable, setCustomsCapable] = useState(false);
+  const [intlOrigins, setIntlOrigins] = useState<InternationalDeliveryOrigin[]>([]);
   const [workingHours, setWorkingHours] = useState('Mon–Sat 8:00 AM – 6:00 PM');
   const [maxWeightKg, setMaxWeightKg] = useState('500');
   const [pricingModel, setPricingModel] = useState('Zone + Weight itemised quotation');
@@ -40,10 +46,25 @@ export default function LogisticsPartnersPage() {
     );
   }
 
+  function toggleIntlOrigin(origin: InternationalDeliveryOrigin) {
+    setIntlOrigins((prev) =>
+      prev.includes(origin) ? prev.filter((o) => o !== origin) : [...prev, origin]
+    );
+  }
+
   async function handleRegister(e: React.FormEvent) {
     e.preventDefault();
     setNotice(null);
     setError(null);
+    const routes = capabilities.includes('INTERNATIONAL')
+      ? intlOrigins.map((origin) => ({
+          originCountry: origin,
+          originState: origin,
+          destinationState: 'Lagos',
+          routeType: 'INTERNATIONAL' as LogisticsCapability,
+          estimatedHours: origin === 'United Kingdom' ? 120 : 168,
+        }))
+      : undefined;
     const res = await fetch('/api/logistics/partners', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -67,6 +88,7 @@ export default function LogisticsPartnersPage() {
         maxWeightKg: Number(maxWeightKg) || 100,
         pricingModel,
         lossDamagePolicy,
+        routes,
       }),
     });
     const data = await res.json();
@@ -250,6 +272,33 @@ export default function LogisticsPartnersPage() {
             placeholder="Loss, delay, and damage claims policy..."
             className="w-full rounded-xl border border-surface-border bg-surface p-3 text-sm"
           />
+
+          {capabilities.includes('INTERNATIONAL') && (
+            <div>
+              <p className="mb-1.5 text-xs font-bold text-ink">
+                International Corridors Covered (to Nigeria)
+              </p>
+              <div className="flex flex-wrap gap-1.5">
+                {INTERNATIONAL_DELIVERY_ORIGINS.map((origin) => {
+                  const selected = intlOrigins.includes(origin);
+                  return (
+                    <button
+                      key={origin}
+                      type="button"
+                      onClick={() => toggleIntlOrigin(origin)}
+                      className={`rounded-full px-3 py-1 text-xs font-semibold ${
+                        selected
+                          ? 'bg-brand-600 text-white'
+                          : 'border border-surface-border bg-surface text-ink-muted'
+                      }`}
+                    >
+                      {origin} → Nigeria
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           <label className="flex items-center gap-2 text-xs font-semibold text-ink">
             <input

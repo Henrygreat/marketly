@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
+import { ABROAD_ORIGIN_COUNTRIES } from '@/lib/abroad';
 import { getCurrentUserId } from '@/lib/server/auth';
 import { abroadStore } from '@/lib/server/domains/abroad';
 import { handleApiError } from '@/lib/server/http';
@@ -14,6 +15,9 @@ const createSchema = z.object({
   specifications: z.string().trim().max(1000).optional(),
   itemCategory: z.string().trim().min(2).max(80),
   condition: z.enum(['brand_new', 'refurbished', 'used_grade_a']).default('brand_new'),
+  quantity: z.number().int().min(1).max(1000).default(1),
+  photos: z.array(z.string().trim().min(1)).max(6).optional(),
+  purchaseCountry: z.enum(ABROAD_ORIGIN_COUNTRIES).default('United Kingdom'),
   maxBudgetNgn: z.number().positive(),
   destinationState: z.string().min(2),
   destinationCity: z.string().min(2),
@@ -26,8 +30,9 @@ export async function GET(req: NextRequest) {
   try {
     const { searchParams } = new URL(req.url);
     const mineOnly = searchParams.get('mine') === '1';
+    const origin = searchParams.get('origin');
     const viewerId = mineOnly ? await getCurrentUserId(req) : null;
-    const data = await abroadStore.listRequests(viewerId, mineOnly);
+    const data = await abroadStore.listRequests(viewerId, mineOnly, origin);
     return NextResponse.json(data);
   } catch (err) {
     return handleApiError(err);

@@ -1,5 +1,10 @@
 import crypto from 'node:crypto';
-import { ABROAD_CUSTOMS_DISCLAIMER, type AbroadRequestStatus } from '@/lib/abroad';
+import {
+  ABROAD_CUSTOMS_DISCLAIMER,
+  type AbroadOriginCountry,
+  type AbroadRequestStatus,
+  normalizeAbroadOrigin,
+} from '@/lib/abroad';
 import { isAbroadEnabled } from '@/lib/feature-flags';
 import { hasPermission, normalizeRole } from '@/lib/rbac';
 import { AppError } from '@/lib/server/errors';
@@ -13,7 +18,7 @@ export interface OverseasAgentProfile {
   userId: string;
   slug: string;
   companyOrAgentName: string;
-  baseCountry: 'United Kingdom';
+  baseCountry: AbroadOriginCountry;
   baseCity: string;
   ukCompanyOrIdRef: string;
   bankAccountMasked: string;
@@ -38,8 +43,10 @@ export interface AbroadRequest {
   specifications: string;
   itemCategory: string;
   condition: 'brand_new' | 'refurbished' | 'used_grade_a';
+  quantity: number;
+  photos: string[];
   maxBudgetNgn: number;
-  purchaseCountry: 'United Kingdom';
+  purchaseCountry: AbroadOriginCountry;
   destinationState: string;
   destinationCity: string;
   destinationArea: string;
@@ -151,7 +158,7 @@ function slice(db: LocalDatabase): Required<LocalAbroadSlice> {
 function requireAbroadFeature(): void {
   if (!isAbroadEnabled()) {
     throw new AppError(
-      'Marketly Abroad UK-to-Nigeria is currently feature-flagged off pending operations & regulatory sign-off.',
+      'Marketly Abroad sourcing is currently disabled by platform configuration.',
       403
     );
   }
@@ -173,7 +180,7 @@ function mapAgent(r: DbRow): OverseasAgentProfile {
     userId: r.user_id,
     slug: r.slug,
     companyOrAgentName: r.company_or_agent_name,
-    baseCountry: 'United Kingdom',
+    baseCountry: normalizeAbroadOrigin(r.base_country),
     baseCity: r.base_city,
     ukCompanyOrIdRef: r.uk_company_or_id_ref,
     bankAccountMasked: r.bank_account_masked ?? '',
@@ -200,8 +207,10 @@ function mapAbroadRequest(r: DbRow): AbroadRequest {
     specifications: r.specifications ?? '',
     itemCategory: r.item_category,
     condition: r.condition,
+    quantity: Number(r.quantity ?? 1),
+    photos: Array.isArray(r.photos) ? r.photos : [],
     maxBudgetNgn: Number(r.max_budget_ngn),
-    purchaseCountry: 'United Kingdom',
+    purchaseCountry: normalizeAbroadOrigin(r.purchase_country),
     destinationState: r.destination_state,
     destinationCity: r.destination_city,
     destinationArea: r.destination_area ?? '',
@@ -220,6 +229,7 @@ export const abroadStore = {
     userId: string | null,
     input: {
       companyOrAgentName: string;
+      baseCountry?: AbroadOriginCountry;
       baseCity: string;
       ukCompanyOrIdRef: string;
       bankAccountNumber: string;
@@ -227,8 +237,9 @@ export const abroadStore = {
       feeStructure: string;
     }
   ): Promise<OverseasAgentProfile> {
+    const baseCountry = normalizeAbroadOrigin(input.baseCountry);
     const maskedBank = `****${input.bankAccountNumber.trim().slice(-4)}`;
-    const baseSlug = slugify(input.companyOrAgentName) || `uk-agent-${crypto.randomUUID().slice(0, 6)}`;
+    const baseSlug = slugify(input.companyOrAgentName) || `agent-${crypto.randomUUID().slice(0, 6)}`;
 
     if (isPostgresEnabled()) {
       const pool = await ensurePostgresReady();
@@ -238,9 +249,10 @@ export const abroadStore = {
         `insert into public.overseas_agent_profiles (
           id, user_id, slug, company_or_agent_name, base_country, base_city, uk_company_or_id_ref,
           bank_account_masked, speciality_categories, fee_structure, status
-        ) values ($1,$2,$3,$4,'United Kingdom',$5,$6,$7,$8::jsonb,$9,'PENDING')
+        ) values ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,'PENDING')
         on conflict (user_id) do update set
           company_or_agent_name = excluded.company_or_agent_name,
+          base_country = excluded.base_country,
           base_city = excluded.base_city,
           uk_company_or_id_ref = excluded.uk_company_or_id_ref,
           speciality_categories = excluded.speciality_categories,
@@ -253,6 +265,7 @@ export const abroadStore = {
           user.id,
           `${baseSlug}-${user.id.slice(-4)}`,
           input.companyOrAgentName.trim(),
+          baseCountry,
           input.baseCity.trim(),
           input.ukCompanyOrIdRef.trim(),
           maskedBank,
@@ -271,6 +284,7 @@ export const abroadStore = {
     if (existing) {
       Object.assign(existing, {
         companyOrAgentName: input.companyOrAgentName.trim(),
+        baseCountry,
         baseCity: input.baseCity.trim(),
         ukCompanyOrIdRef: input.ukCompanyOrIdRef.trim(),
         bankAccountMasked: maskedBank,
@@ -287,7 +301,7 @@ export const abroadStore = {
       userId: user.id,
       slug: `${baseSlug}-${user.id.slice(-4)}`,
       companyOrAgentName: input.companyOrAgentName.trim(),
-      baseCountry: 'United Kingdom',
+      baseCountry,
       baseCity: input.baseCity.trim(),
       ukCompanyOrIdRef: input.ukCompanyOrIdRef.trim(),
       bankAccountMasked: maskedBank,
@@ -456,6 +470,9 @@ export const abroadStore = {
       specifications?: string;
       itemCategory: string;
       condition: 'brand_new' | 'refurbished' | 'used_grade_a';
+      quantity?: number;
+      photos?: string[];
+      purchaseCountry?: AbroadOriginCountry;
       maxBudgetNgn: number;
       destinationState: string;
       destinationCity: string;
@@ -465,6 +482,9 @@ export const abroadStore = {
     }
   ): Promise<AbroadRequest> {
     requireAbroadFeature();
+    const purchaseCountry = normalizeAbroadOrigin(input.purchaseCountry);
+    const quantity = Math.max(1, Math.min(1000, Math.round(input.quantity ?? 1)));
+    const photos = Array.isArray(input.photos) ? input.photos.slice(0, 6) : [];
 
     if (isPostgresEnabled()) {
       const pool = await ensurePostgresReady();
@@ -473,9 +493,9 @@ export const abroadStore = {
       const ins = await pool.query(
         `insert into public.abroad_requests (
           id, buyer_id, product_name, product_url, brand, model, specifications, item_category,
-          condition, max_budget_ngn, purchase_country, destination_state, destination_city,
+          condition, quantity, photos, max_budget_ngn, purchase_country, destination_state, destination_city,
           destination_area, deadline_date, special_requirements, status
-        ) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'United Kingdom',$11,$12,$13,$14,$15,'OPEN') returning *`,
+        ) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb,$12,$13,$14,$15,$16,$17,$18,'OPEN') returning *`,
         [
           id,
           buyer.id,
@@ -486,7 +506,10 @@ export const abroadStore = {
           input.specifications?.trim() ?? '',
           input.itemCategory,
           input.condition,
+          quantity,
+          JSON.stringify(photos),
           input.maxBudgetNgn,
+          purchaseCountry,
           input.destinationState,
           input.destinationCity,
           input.destinationArea?.trim() ?? '',
@@ -496,8 +519,8 @@ export const abroadStore = {
       );
       await pool.query(
         `insert into public.abroad_status_history (id, request_id, actor_id, from_status, to_status, note)
-         values ($1,$2,$3,null,'OPEN','UK-to-Nigeria request opened')`,
-        [`abhist-${crypto.randomUUID().slice(0, 8)}`, id, buyer.id]
+         values ($1,$2,$3,null,'OPEN',$4)`,
+        [`abhist-${crypto.randomUUID().slice(0, 8)}`, id, buyer.id, `${purchaseCountry}-to-Nigeria request opened`]
       );
       return mapAbroadRequest(ins.rows[0]);
     }
@@ -516,8 +539,10 @@ export const abroadStore = {
       specifications: input.specifications?.trim() ?? '',
       itemCategory: input.itemCategory,
       condition: input.condition,
+      quantity,
+      photos,
       maxBudgetNgn: input.maxBudgetNgn,
-      purchaseCountry: 'United Kingdom',
+      purchaseCountry,
       destinationState: input.destinationState,
       destinationCity: input.destinationCity,
       destinationArea: input.destinationArea?.trim() ?? '',
@@ -536,28 +561,53 @@ export const abroadStore = {
       actorId: buyer.id,
       fromStatus: null,
       toStatus: 'OPEN',
-      note: 'UK-to-Nigeria request opened',
+      note: `${purchaseCountry}-to-Nigeria request opened`,
       createdAt: now,
     });
     writeLocalDb(db);
     return req;
   },
 
-  async listRequests(viewerId: string | null, mineOnly = false) {
+  async listRequests(viewerId: string | null, mineOnly = false, originFilter?: string | null) {
+    const normalizedOrigin =
+      originFilter && originFilter !== 'all' ? normalizeAbroadOrigin(originFilter) : null;
     if (isPostgresEnabled()) {
       const pool = await ensurePostgresReady();
-      const res = mineOnly && viewerId
-        ? await pool.query('select * from public.abroad_requests where buyer_id = $1::text order by created_at desc', [
-            viewerId,
-          ])
-        : await pool.query("select * from public.abroad_requests where status <> 'DRAFT' order by created_at desc");
+      const params: unknown[] = [];
+      const clauses: string[] = [];
+      if (mineOnly && viewerId) {
+        params.push(viewerId);
+        clauses.push(`buyer_id = $${params.length}::text`);
+      } else {
+        clauses.push(`status <> 'DRAFT'`);
+      }
+      if (normalizedOrigin) {
+        params.push(normalizedOrigin);
+        clauses.push(`coalesce(nullif(btrim(purchase_country), ''), 'United Kingdom') = $${params.length}::text`);
+      }
+      const res = await pool.query(
+        `select * from public.abroad_requests where ${clauses.join(' and ')} order by created_at desc`,
+        params
+      );
       return { featureEnabled: isAbroadEnabled(), requests: res.rows.map(mapAbroadRequest) };
     }
     const db = readLocalDb();
     const s = slice(db);
-    const requests = mineOnly && viewerId
-      ? s.abroadRequests.filter((r) => r.buyerId === viewerId)
-      : s.abroadRequests.filter((r) => r.status !== 'DRAFT');
+    const normalizedList = s.abroadRequests.map((r) => ({
+      ...r,
+      quantity: r.quantity ?? 1,
+      photos: Array.isArray(r.photos) ? r.photos : [],
+      purchaseCountry: normalizeAbroadOrigin(r.purchaseCountry),
+    }));
+    const requests = normalizedList.filter((r) => {
+      if (mineOnly && viewerId) {
+        if (r.buyerId !== viewerId) return false;
+      } else if (r.status === 'DRAFT') {
+        return false;
+      }
+      if (normalizedOrigin && r.purchaseCountry !== normalizedOrigin) return false;
+      return true;
+    });
     return { featureEnabled: isAbroadEnabled(), requests };
   },
 
@@ -655,7 +705,12 @@ export const abroadStore = {
     if (!request) return null;
     return {
       featureEnabled: isAbroadEnabled(),
-      request,
+      request: {
+        ...request,
+        quantity: request.quantity ?? 1,
+        photos: Array.isArray(request.photos) ? request.photos : [],
+        purchaseCountry: normalizeAbroadOrigin(request.purchaseCountry),
+      },
       quotes: s.abroadQuotes.filter((q) => q.requestId === requestId),
       evidence: s.purchaseEvidence.filter((e) => e.requestId === requestId),
       inspections: s.inspectionReports.filter((i) => i.requestId === requestId),
@@ -700,7 +755,7 @@ export const abroadStore = {
       );
       const agent = agRes.rows[0];
       if (!agent || agent.status !== 'APPROVED') {
-        throw new AppError('Only approved UK professional purchasing agents may submit abroad quotes.', 403);
+        throw new AppError('Only approved purchasing agents may submit abroad quotes.', 403);
       }
       const rRes = await pool.query('select * from public.abroad_requests where id = $1::text limit 1', [requestId]);
       const reqRow = rRes.rows[0];
@@ -749,7 +804,7 @@ export const abroadStore = {
         [
           `alt-${crypto.randomUUID().slice(0, 8)}`,
           reqRow.buyer_id,
-          'New UK purchasing agent quotation',
+          'New purchasing agent quotation',
           `${agent.company_or_agent_name} quoted ₦${totalLanded.toLocaleString('en-NG')} landed estimate for "${reqRow.product_name}".`,
         ]
       );
@@ -784,7 +839,7 @@ export const abroadStore = {
     const s = slice(db);
     const agent = s.overseasAgents.find((a) => a.userId === user.id);
     if (!agent || agent.status !== 'APPROVED') {
-      throw new AppError('Only approved UK professional purchasing agents may submit abroad quotes.', 403);
+      throw new AppError('Only approved purchasing agents may submit abroad quotes.', 403);
     }
     const req = s.abroadRequests.find((r) => r.id === requestId);
     if (!req || !['OPEN', 'QUOTING'].includes(req.status)) {
@@ -812,7 +867,7 @@ export const abroadStore = {
       id: `alt-${crypto.randomUUID().slice(0, 8)}`,
       userId: req.buyerId,
       type: 'abroad_update' as never,
-      title: 'New UK purchasing agent quotation',
+      title: 'New purchasing agent quotation',
       body: `${agent.companyOrAgentName} quoted ₦${totalLanded.toLocaleString('en-NG')} landed estimate.`,
       listingId: null,
       savedSearchId: null,
@@ -836,7 +891,7 @@ export const abroadStore = {
           requestId,
         ]);
         const req = rRes.rows[0];
-        if (!req || req.buyer_id !== buyer.id) throw new AppError('Only the buyer can select a UK agent.', 403);
+        if (!req || req.buyer_id !== buyer.id) throw new AppError('Only the buyer can select a purchasing agent.', 403);
         const qRes = await client.query(
           'select * from public.abroad_quotes where id = $1::text and request_id = $2::text limit 1',
           [quoteId, requestId]
@@ -890,7 +945,7 @@ export const abroadStore = {
     const buyer = requireActiveLocalProfile(db, userId);
     const s = slice(db);
     const req = s.abroadRequests.find((r) => r.id === requestId);
-    if (!req || req.buyerId !== buyer.id) throw new AppError('Only the buyer can select a UK agent.', 403);
+    if (!req || req.buyerId !== buyer.id) throw new AppError('Only the buyer can select a purchasing agent.', 403);
     const quote = s.abroadQuotes.find((q) => q.id === quoteId && q.requestId === requestId);
     if (!quote) throw new AppError('Quotation not found.', 404);
     const now = new Date().toISOString();
@@ -965,7 +1020,7 @@ export const abroadStore = {
         'select 1 from public.overseas_agent_profiles where id = $1::text and user_id = $2::text',
         [po.agent_id, actor.id]
       );
-      if (!agRes.rowCount) throw new AppError('Only the appointed UK purchasing agent may upload evidence.', 403);
+      if (!agRes.rowCount) throw new AppError('Only the appointed purchasing agent may upload evidence.', 403);
 
       if (payload.kind === 'purchase_evidence') {
         await pool.query(
@@ -1025,7 +1080,7 @@ export const abroadStore = {
     }
     const agent = s.overseasAgents.find((a) => a.id === po.agentId);
     if (!agent || agent.userId !== actor.id) {
-      throw new AppError('Only the appointed UK purchasing agent may upload evidence.', 403);
+      throw new AppError('Only the appointed purchasing agent may upload evidence.', 403);
     }
 
     const now = new Date().toISOString();

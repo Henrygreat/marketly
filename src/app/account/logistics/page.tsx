@@ -5,7 +5,12 @@ import Link from 'next/link';
 import { Truck } from 'lucide-react';
 import { useAuth } from '@/components/AuthProvider';
 import { formatNaira, formatRelativeTime } from '@/lib/format';
-import type { DeliveryRequest, LogisticsPartner, Shipment } from '@/lib/types';
+import type {
+  DeliveryRequest,
+  LogisticsPartner,
+  LogisticsQuote,
+  Shipment,
+} from '@/lib/types';
 
 export default function AccountLogisticsPage() {
   const { user, loading: authLoading } = useAuth();
@@ -16,7 +21,7 @@ export default function AccountLogisticsPage() {
   const [selectedReqId, setSelectedReqId] = useState<string | null>(null);
   const [selectedDetail, setSelectedDetail] = useState<{
     request: DeliveryRequest;
-    quotes: Array<{ id: string; partnerName?: string; totalCostNgn: number; status: string; estimatedDelivery: string }>;
+    quotes: LogisticsQuote[];
     shipment: Shipment | null;
   } | null>(null);
   const [otpInput, setOtpInput] = useState('');
@@ -245,58 +250,108 @@ export default function AccountLogisticsPage() {
       {/* Customer Delivery Requests */}
       <section className="space-y-3 rounded-3xl border border-surface-border bg-white p-6 shadow-card">
         <h2 className="font-display text-lg font-bold text-ink">My Delivery Requests ({myRequests.length})</h2>
-        {myRequests.map((req) => (
-          <div key={req.id} className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-surface-border bg-surface p-4 text-xs">
-            <div>
-              <p className="font-bold text-ink">
-                {req.pickupCity} ({req.pickupArea}) → {req.destinationCity} ({req.destinationArea})
-              </p>
-              <p className="text-ink-muted">
-                {req.parcelCategory} • {req.weightKg}kg • {req.status}
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => inspectRequest(req.id)}
-              className="h-8 rounded-lg bg-brand-600 px-3 font-bold text-white"
-            >
-              View Quotes
-            </button>
-          </div>
-        ))}
+        {myRequests.length === 0 ? (
+          <p className="text-xs text-ink-muted">No delivery requests submitted yet.</p>
+        ) : (
+          myRequests.map((req) => {
+            const isIntl = req.scope === 'international';
+            return (
+              <div key={req.id} className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-surface-border bg-surface p-4 text-xs">
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
+                        isIntl ? 'bg-indigo-50 text-indigo-800' : 'bg-sky-50 text-sky-800'
+                      }`}
+                    >
+                      {isIntl ? `International (${req.originCountry} → NG)` : 'Within Nigeria'}
+                    </span>
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                        req.coverageStatus === 'MATCHED'
+                          ? 'bg-brand-50 text-brand-800'
+                          : 'bg-amber-50 text-amber-900'
+                      }`}
+                    >
+                      {req.coverageStatus === 'MATCHED'
+                        ? `${req.matchingPartners?.length ?? 1} provider route match`
+                        : 'Pending provider coverage'}
+                    </span>
+                  </div>
+                  <p className="font-bold text-ink">
+                    {isIntl ? `${req.pickupCity}, ${req.originCountry}` : `${req.pickupCity} (${req.pickupArea})`} →{' '}
+                    {req.destinationCity}, {req.destinationState}
+                  </p>
+                  <p className="text-ink-muted">
+                    {req.itemDescription ? `${req.itemDescription} • ` : ''}
+                    {req.parcelCategory} • {req.weightKg}kg
+                    {req.dimensionsCm ? ` (${req.dimensionsCm})` : ''} • Status: {req.status}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => inspectRequest(req.id)}
+                  className="h-8 rounded-lg bg-brand-600 px-3 font-bold text-white"
+                >
+                  View Details &amp; Quotes
+                </button>
+              </div>
+            );
+          })
+        )}
       </section>
 
       {selectedDetail && selectedReqId && (
         <section className="space-y-3 rounded-3xl border border-brand-200 bg-white p-6 shadow-card">
-          <h2 className="font-display text-lg font-bold text-ink">
-            Quotes for {selectedDetail.request.pickupCity} → {selectedDetail.request.destinationCity}
-          </h2>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="font-display text-lg font-bold text-ink">
+              Quotes for {selectedDetail.request.originCountry !== 'Nigeria' ? `${selectedDetail.request.pickupCity}, ${selectedDetail.request.originCountry}` : selectedDetail.request.pickupCity} → {selectedDetail.request.destinationCity}
+            </h2>
+            <span className="rounded-full bg-surface px-2.5 py-0.5 text-xs font-bold uppercase text-ink">
+              {selectedDetail.request.status}
+            </span>
+          </div>
+          {selectedDetail.request.coverageStatus === 'AWAITING_PROVIDER' && (
+            <div className="rounded-2xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-950">
+              No approved logistics provider covers this route yet. Your request remains open (`QUOTE_REQUESTED`) for review and incoming quotes.
+            </div>
+          )}
           {selectedDetail.quotes.length === 0 ? (
-            <p className="text-xs text-ink-muted">No quotes submitted yet.</p>
+            <p className="text-xs text-ink-muted">No quotes submitted yet. Pending review or incoming partner quotation.</p>
           ) : (
-            selectedDetail.quotes.map((q) => (
-              <div key={q.id} className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-surface-border bg-surface p-4 text-xs">
-                <div>
-                  <p className="font-bold text-ink">
-                    {q.partnerName} — {formatNaira(q.totalCostNgn)}
-                  </p>
-                  <p className="text-ink-muted">
-                    ETA: {q.estimatedDelivery} • Status: {q.status}
-                  </p>
+            selectedDetail.quotes.map((q) => {
+              const shippingFee = q.baseChargeNgn + q.distanceChargeNgn + q.weightChargeNgn;
+              return (
+                <div key={q.id} className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-surface-border bg-surface p-4 text-xs">
+                  <div className="space-y-1">
+                    <p className="font-bold text-ink">
+                      {q.partnerName} — Total {formatNaira(q.totalCostNgn)}
+                    </p>
+                    <p className="text-ink-muted">
+                      Shipping: {formatNaira(shippingFee)} • Handling: {formatNaira(q.handlingFeeNgn)}
+                      {q.insuranceFeeNgn > 0 ? ` • Insurance: ${formatNaira(q.insuranceFeeNgn)}` : ''}
+                      {selectedDetail.request.scope === 'international' || q.customsEstimateNgn > 0
+                        ? ` • Est. Customs (${q.dutiesMode}): ${formatNaira(q.customsEstimateNgn)}`
+                        : ''}
+                    </p>
+                    <p className="text-ink-muted">
+                      ETA: {q.estimatedDelivery} • Status: {q.status}
+                    </p>
+                  </div>
+                  {selectedDetail.request.customerId === user?.id &&
+                    q.status === 'PENDING' &&
+                    selectedDetail.request.status === 'QUOTE_REQUESTED' && (
+                      <button
+                        type="button"
+                        onClick={() => acceptLogisticsQuote(selectedDetail.request.id, q.id)}
+                        className="h-8 rounded-lg bg-brand-600 px-3 font-bold text-white"
+                      >
+                        Accept &amp; Appoint Partner
+                      </button>
+                    )}
                 </div>
-                {selectedDetail.request.customerId === user?.id &&
-                  q.status === 'PENDING' &&
-                  selectedDetail.request.status === 'QUOTE_REQUESTED' && (
-                    <button
-                      type="button"
-                      onClick={() => acceptLogisticsQuote(selectedDetail.request.id, q.id)}
-                      className="h-8 rounded-lg bg-brand-600 px-3 font-bold text-white"
-                    >
-                      Accept &amp; Appoint Partner
-                    </button>
-                  )}
-              </div>
-            ))
+              );
+            })
           )}
         </section>
       )}

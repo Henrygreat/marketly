@@ -800,6 +800,16 @@ export const localStore = {
     return stripPrivateProfile(user);
   },
 
+  updateOwnAvatar(userId: string | null, avatarUrl: string | null): Profile {
+    const db = ensureDbFile();
+    const user = requireActiveProfile(db, userId);
+    // Only updates avatarUrl; verification badges remain unaffected
+    user.avatarUrl = avatarUrl;
+    user.lastActiveAt = new Date().toISOString();
+    saveDb(db);
+    return stripPrivateProfile(user);
+  },
+
   setExternalVerificationStatus(input: {
     userId?: string;
     email?: string;

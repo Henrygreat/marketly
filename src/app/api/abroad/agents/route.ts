@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
+import { ABROAD_ORIGIN_COUNTRIES } from '@/lib/abroad';
 import { getCurrentUserId } from '@/lib/server/auth';
 import { abroadStore } from '@/lib/server/domains/abroad';
 import { handleApiError } from '@/lib/server/http';
@@ -10,6 +11,7 @@ const actionSchema = z.discriminatedUnion('action', [
   z.object({
     action: z.literal('apply'),
     companyOrAgentName: z.string().trim().min(3).max(120),
+    baseCountry: z.enum(ABROAD_ORIGIN_COUNTRIES).default('United Kingdom'),
     baseCity: z.string().trim().min(2).max(80),
     ukCompanyOrIdRef: z.string().trim().min(3).max(80),
     bankAccountNumber: z.string().trim().min(6).max(30),

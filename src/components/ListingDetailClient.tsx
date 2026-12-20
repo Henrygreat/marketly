@@ -490,11 +490,22 @@ export function ListingDetailClient({
           <div className="space-y-4 rounded-3xl border border-surface-border bg-white p-5 shadow-card sm:p-6">
             <div className="flex items-start justify-between gap-3">
               <div className="flex items-center gap-3">
-                <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-brand-100 text-lg font-bold text-brand-700">
-                  {(listing.seller.businessName || listing.seller.fullName)
-                    .charAt(0)
-                    .toUpperCase()}
-                </div>
+                {listing.seller.avatarUrl ? (
+                  <span className="h-12 w-12 shrink-0 overflow-hidden rounded-2xl bg-brand-100 ring-1 ring-surface-border">
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={listing.seller.avatarUrl}
+                      alt={listing.seller.businessName || listing.seller.fullName}
+                      className="h-full w-full object-cover"
+                    />
+                  </span>
+                ) : (
+                  <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-brand-100 text-lg font-bold text-brand-700">
+                    {(listing.seller.businessName || listing.seller.fullName)
+                      .charAt(0)
+                      .toUpperCase()}
+                  </div>
+                )}
                 <div>
                   <h3 className="font-bold text-ink">
                     {listing.seller.businessName || listing.seller.fullName}

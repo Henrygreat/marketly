@@ -592,6 +592,7 @@ export interface LogisticsPartnerMember {
 export interface LogisticsCoverage {
   id: string;
   partnerId: string;
+  originCountry: 'Nigeria' | 'United Kingdom' | 'United States' | 'China';
   originState: string;
   originCity: string;
   destinationState: string;
@@ -601,11 +602,21 @@ export interface LogisticsCoverage {
   isActive: boolean;
 }
 
+export interface DeliveryRoutePartnerMatch {
+  id: string;
+  companyName: string;
+  slug: string;
+  estimatedHours: number | null;
+  customsCapable: boolean;
+}
+
 export interface DeliveryRequest {
   id: string;
   customerId: string;
   referenceType: 'LISTING' | 'JOB_POST' | 'ABROAD_REQUEST' | 'STANDALONE';
   referenceId: string | null;
+  scope: 'within_nigeria' | 'international';
+  originCountry: 'Nigeria' | 'United Kingdom' | 'United States' | 'China';
   pickupState: string;
   pickupCity: string;
   pickupArea: string;
@@ -615,6 +626,7 @@ export interface DeliveryRequest {
   destinationArea: string;
   exactDestinationAddress: string | null;
   parcelCategory: string;
+  itemDescription: string;
   weightKg: number;
   dimensionsCm: string;
   declaredValueNgn: number;
@@ -627,6 +639,8 @@ export interface DeliveryRequest {
   status: 'QUOTE_REQUESTED' | 'QUOTE_ACCEPTED' | 'CANCELLED';
   appointedPartnerId: string | null;
   acceptedQuoteId: string | null;
+  matchingPartners?: DeliveryRoutePartnerMatch[];
+  coverageStatus?: 'MATCHED' | 'AWAITING_PROVIDER';
   createdAt: string;
   updatedAt: string;
 }

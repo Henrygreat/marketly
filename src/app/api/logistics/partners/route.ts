@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
-import { LOGISTICS_CAPABILITIES } from '@/lib/logistics';
+import { ALL_DELIVERY_ORIGIN_COUNTRIES, LOGISTICS_CAPABILITIES } from '@/lib/logistics';
 import { getCurrentUserId } from '@/lib/server/auth';
 import { logisticsStore } from '@/lib/server/domains/logistics';
 import { handleApiError } from '@/lib/server/http';
@@ -35,6 +35,7 @@ const actionSchema = z.discriminatedUnion('action', [
     routes: z
       .array(
         z.object({
+          originCountry: z.enum(ALL_DELIVERY_ORIGIN_COUNTRIES).optional(),
           originState: z.string().min(2),
           originCity: z.string().optional(),
           destinationState: z.string().min(2),

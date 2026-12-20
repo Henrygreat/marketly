@@ -278,6 +278,78 @@ export default function AccountPage() {
     }
   }
 
+  const [avatarBusy, setAvatarBusy] = useState(false);
+  const [avatarPreviewUrl, setAvatarPreviewUrl] = useState<string | null>(null);
+  const [pendingAvatarFile, setPendingAvatarFile] = useState<File | null>(null);
+  const [avatarMsg, setAvatarMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  async function handleSelectAvatarFile(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setAvatarMsg(null);
+    if (!['image/jpeg', 'image/png'].includes(file.type)) {
+      setAvatarMsg({ type: 'err', text: 'Profile pictures must be JPG or PNG images.' });
+      return;
+    }
+    if (file.size > 2 * 1024 * 1024) {
+      setAvatarMsg({ type: 'err', text: 'Profile picture must be 2MB or smaller.' });
+      return;
+    }
+    if (avatarPreviewUrl) URL.revokeObjectURL(avatarPreviewUrl);
+    setPendingAvatarFile(file);
+    setAvatarPreviewUrl(URL.createObjectURL(file));
+  }
+
+  async function handleUploadAvatar() {
+    if (!pendingAvatarFile) return;
+    setAvatarBusy(true);
+    setAvatarMsg(null);
+    try {
+      const fd = new FormData();
+      fd.append('file', pendingAvatarFile);
+      const res = await fetch('/api/profile/avatar', {
+        method: 'POST',
+        body: fd,
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Could not upload profile picture.');
+      if (avatarPreviewUrl) URL.revokeObjectURL(avatarPreviewUrl);
+      setAvatarPreviewUrl(null);
+      setPendingAvatarFile(null);
+      await refreshSession();
+      setAvatarMsg({ type: 'ok', text: 'Profile picture updated and resized on server.' });
+    } catch (err) {
+      setAvatarMsg({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Failed to save profile picture.',
+      });
+    } finally {
+      setAvatarBusy(false);
+    }
+  }
+
+  async function handleRemoveAvatar() {
+    setAvatarBusy(true);
+    setAvatarMsg(null);
+    try {
+      const res = await fetch('/api/profile/avatar', { method: 'DELETE' });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Could not remove profile picture.');
+      if (avatarPreviewUrl) URL.revokeObjectURL(avatarPreviewUrl);
+      setAvatarPreviewUrl(null);
+      setPendingAvatarFile(null);
+      await refreshSession();
+      setAvatarMsg({ type: 'ok', text: 'Profile picture removed. Initials fallback restored.' });
+    } catch (err) {
+      setAvatarMsg({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Failed to remove profile picture.',
+      });
+    } finally {
+      setAvatarBusy(false);
+    }
+  }
+
   async function handleSaveProfile(e: React.FormEvent) {
     e.preventDefault();
     setProfileMsg(null);
@@ -775,30 +847,46 @@ export default function AccountPage() {
     <div className="space-y-6">
       {/* Header Profile Summary */}
       <section className="flex flex-wrap items-center justify-between gap-4 rounded-3xl border border-surface-border bg-white p-5 shadow-card sm:p-6">
-        <div className="space-y-2">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <h1 className="font-display text-2xl font-bold text-ink">
-              {user.businessName || user.fullName}
-            </h1>
-            {hasAnyAdminAccess(user.role) && (
-              <Link
-                href="/admin"
-                className="rounded-full bg-accent-50 px-3 py-0.5 text-xs font-bold text-accent-700 ring-1 ring-accent-200"
-              >
-                {getRoleLabel(user.role)} Console →
-              </Link>
-            )}
+        <div className="flex items-start gap-4">
+          {user.avatarUrl ? (
+            <span className="h-14 w-14 shrink-0 overflow-hidden rounded-2xl bg-brand-100 ring-1 ring-surface-border">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={user.avatarUrl}
+                alt={user.businessName || user.fullName}
+                className="h-full w-full object-cover"
+              />
+            </span>
+          ) : (
+            <span className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-brand-100 text-xl font-bold text-brand-700">
+              {(user.businessName || user.fullName).charAt(0).toUpperCase()}
+            </span>
+          )}
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <h1 className="font-display text-2xl font-bold text-ink">
+                {user.businessName || user.fullName}
+              </h1>
+              {hasAnyAdminAccess(user.role) && (
+                <Link
+                  href="/admin"
+                  className="rounded-full bg-accent-50 px-3 py-0.5 text-xs font-bold text-accent-700 ring-1 ring-accent-200"
+                >
+                  {getRoleLabel(user.role)} Console →
+                </Link>
+              )}
+            </div>
+            <p className="text-xs text-ink-muted">
+              {user.email} • {user.city}, {user.state} • Member since{' '}
+              {formatMemberSince(user.createdAt)}
+            </p>
+            <VerificationBadges
+              phoneVerified={user.phoneVerified}
+              emailVerified={user.emailVerified}
+              idVerified={user.idVerified}
+              externalVerified={user.externalVerified}
+            />
           </div>
-          <p className="text-xs text-ink-muted">
-            {user.email} • {user.city}, {user.state} • Member since{' '}
-            {formatMemberSince(user.createdAt)}
-          </p>
-          <VerificationBadges
-            phoneVerified={user.phoneVerified}
-            emailVerified={user.emailVerified}
-            idVerified={user.idVerified}
-            externalVerified={user.externalVerified}
-          />
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
@@ -1138,6 +1226,81 @@ export default function AccountPage() {
           <h2 className="font-display text-lg font-bold text-ink">
             Profile &amp; Business Storefront Settings
           </h2>
+
+          {/* Profile Picture Upload / Preview / Replace / Remove */}
+          <div className="space-y-3 rounded-2xl border border-surface-border bg-surface p-4">
+            <div className="flex flex-wrap items-center gap-4">
+              {avatarPreviewUrl || user.avatarUrl ? (
+                <span className="h-16 w-16 shrink-0 overflow-hidden rounded-2xl bg-brand-100 ring-1 ring-surface-border">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={avatarPreviewUrl || user.avatarUrl || ''}
+                    alt={user.fullName}
+                    className="h-full w-full object-cover"
+                  />
+                </span>
+              ) : (
+                <span className="flex h-16 w-16 shrink-0 items-center justify-center rounded-2xl bg-brand-100 text-2xl font-bold text-brand-700">
+                  {user.fullName.charAt(0).toUpperCase()}
+                </span>
+              )}
+              <div className="min-w-0 flex-1 space-y-1.5">
+                <p className="text-xs font-bold text-ink">Profile Picture</p>
+                <p className="text-[11px] text-ink-muted">
+                  JPG or PNG up to 2MB. Resized securely on our server. Profile photos do not change verification badges.
+                </p>
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <label className="inline-flex h-8 cursor-pointer items-center rounded-lg border border-surface-border bg-white px-3 text-xs font-semibold text-ink hover:bg-surface-muted">
+                    {user.avatarUrl ? 'Replace Photo' : 'Choose Photo'}
+                    <input
+                      type="file"
+                      accept="image/jpeg,image/png"
+                      onChange={handleSelectAvatarFile}
+                      className="sr-only"
+                    />
+                  </label>
+                  {pendingAvatarFile && (
+                    <button
+                      type="button"
+                      disabled={avatarBusy}
+                      onClick={handleUploadAvatar}
+                      className="inline-flex h-8 items-center rounded-lg bg-brand-600 px-3 text-xs font-bold text-white hover:bg-brand-700 disabled:opacity-60"
+                    >
+                      {avatarBusy ? 'Saving...' : 'Save Photo'}
+                    </button>
+                  )}
+                  {(user.avatarUrl || avatarPreviewUrl) && (
+                    <button
+                      type="button"
+                      disabled={avatarBusy}
+                      onClick={() => {
+                        if (avatarPreviewUrl && !user.avatarUrl) {
+                          URL.revokeObjectURL(avatarPreviewUrl);
+                          setAvatarPreviewUrl(null);
+                          setPendingAvatarFile(null);
+                        } else {
+                          handleRemoveAvatar();
+                        }
+                      }}
+                      className="inline-flex h-8 items-center rounded-lg border border-red-200 bg-white px-3 text-xs font-semibold text-red-700 hover:bg-red-50 disabled:opacity-60"
+                    >
+                      Remove Photo
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+            {avatarMsg && (
+              <p
+                className={`text-xs font-semibold ${
+                  avatarMsg.type === 'ok' ? 'text-brand-700' : 'text-red-700'
+                }`}
+              >
+                {avatarMsg.text}
+              </p>
+            )}
+          </div>
+
           <form onSubmit={handleSaveProfile} className="space-y-3">
             <div>
               <label className="mb-1 block text-xs font-bold text-ink">+234 Phone Number</label>

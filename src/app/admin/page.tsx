@@ -27,6 +27,7 @@ import type {
 } from '@/lib/types';
 import { useAuth } from '@/components/AuthProvider';
 import { AdminDomainOperations } from '@/components/AdminDomainOperations';
+import { AdminTeamPanel } from '@/components/AdminTeamPanel';
 
 type AdminTabId =
   | 'overview'
@@ -41,9 +42,10 @@ type AdminTabId =
   | 'disputes'
   | 'reports'
   | 'appeals'
-  | 'audit';
+  | 'audit'
+  | 'team';
 
-const ADMIN_TABS: Array<{ id: AdminTabId | 'users_link' | 'admins_link' | 'settings_link'; label: string; href?: string }> = [
+const ADMIN_TABS: Array<{ id: AdminTabId | 'users_link'; label: string; href?: string; perm?: Permission }> = [
   { id: 'overview', label: 'Overview' },
   { id: 'users_link', label: 'Users', href: '/admin/users' },
   { id: 'verification', label: 'Verification' },
@@ -58,8 +60,7 @@ const ADMIN_TABS: Array<{ id: AdminTabId | 'users_link' | 'admins_link' | 'setti
   { id: 'reports', label: 'Reports' },
   { id: 'appeals', label: 'Appeals' },
   { id: 'audit', label: 'Audit Log' },
-  { id: 'admins_link', label: 'Administrators', href: '/admin/administrators' },
-  { id: 'settings_link', label: 'Settings', href: '/admin/administrators#settings' },
+  { id: 'team', label: 'Team & Permissions', perm: 'admins.manage' },
 ];
 
 type HydratedReport = ModerationReport & {
@@ -100,6 +101,20 @@ export default function AdminModerationPage() {
   const [actionError, setActionError] = useState<string | null>(null);
   const [reasonNote, setReasonNote] = useState('Confirmed policy review.');
   const [activeTab, setActiveTab] = useState<AdminTabId>('overview');
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const tabParam = params.get('tab');
+    if (tabParam === 'team' || window.location.hash === '#settings') {
+      setActiveTab('team');
+    } else if (
+      tabParam &&
+      ADMIN_TABS.some((t) => !t.href && t.id === tabParam)
+    ) {
+      setActiveTab(tabParam as AdminTabId);
+    }
+  }, []);
 
   const showSection = (tab: AdminTabId) => activeTab === 'overview' || activeTab === tab;
 
@@ -255,23 +270,28 @@ export default function AdminModerationPage() {
             Users Directory
           </Link>
           {can('admins.manage') && (
-            <Link
-              href="/admin/administrators"
-              className="inline-flex h-10 items-center gap-2 rounded-xl bg-ink px-4 text-xs font-semibold text-white hover:opacity-90"
+            <button
+              type="button"
+              onClick={() => setActiveTab('team')}
+              className={`inline-flex h-10 items-center gap-2 rounded-xl px-4 text-xs font-semibold transition ${
+                activeTab === 'team'
+                  ? 'bg-brand-600 text-white'
+                  : 'bg-ink text-white hover:opacity-90'
+              }`}
             >
               <Users className="h-4 w-4" />
-              Manage Administrators &amp; Settings
-            </Link>
+              Team &amp; Permissions
+            </button>
           )}
         </div>
       </div>
 
-      {/* Domain Navigation Tabs (16 operational domains) */}
+      {/* Domain Navigation Tabs */}
       <nav
         aria-label="Admin domains"
         className="flex flex-wrap items-center gap-1.5 rounded-2xl border border-surface-border bg-white p-2 shadow-card"
       >
-        {ADMIN_TABS.map((tab) =>
+        {ADMIN_TABS.filter((tab) => !tab.perm || can(tab.perm)).map((tab) =>
           tab.href ? (
             <Link
               key={tab.id}
@@ -785,6 +805,14 @@ export default function AdminModerationPage() {
           tab={activeTab}
           permissions={permissions}
           reasonNote={reasonNote}
+        />
+      )}
+
+      {/* Team & Permissions (Super Admin role management & settings consolidated inside Admin) */}
+      {activeTab === 'team' && (
+        <AdminTeamPanel
+          canManageAdmins={can('admins.manage')}
+          canManageSettings={can('settings.manage')}
         />
       )}
 

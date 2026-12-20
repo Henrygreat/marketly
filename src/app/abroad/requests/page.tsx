@@ -3,21 +3,24 @@
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { Plane } from 'lucide-react';
+import { ABROAD_ORIGIN_COUNTRIES, type AbroadOriginCountry } from '@/lib/abroad';
 import { formatNaira, formatRelativeTime } from '@/lib/format';
 import type { AbroadRequest } from '@/lib/server/domains/abroad';
 
 export default function AbroadRequestsPage() {
   const [requests, setRequests] = useState<AbroadRequest[]>([]);
-  const [featureEnabled, setFeatureEnabled] = useState(false);
+  const [featureEnabled, setFeatureEnabled] = useState(true);
+  const [originFilter, setOriginFilter] = useState<'all' | AbroadOriginCountry>('all');
 
   useEffect(() => {
-    fetch('/api/abroad/requests', { cache: 'no-store' })
-      .then((res) => (res.ok ? res.json() : { featureEnabled: false, requests: [] }))
+    const qs = originFilter !== 'all' ? `?origin=${encodeURIComponent(originFilter)}` : '';
+    fetch(`/api/abroad/requests${qs}`, { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : { featureEnabled: true, requests: [] }))
       .then((d) => {
-        setFeatureEnabled(Boolean(d.featureEnabled));
+        setFeatureEnabled(d.featureEnabled !== false);
         setRequests(d.requests ?? []);
       });
-  }, []);
+  }, [originFilter]);
 
   return (
     <div className="mx-auto max-w-4xl space-y-5">
@@ -25,27 +28,55 @@ export default function AbroadRequestsPage() {
         <div>
           <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-50 px-3 py-1 text-xs font-bold text-indigo-800">
             <Plane className="h-3.5 w-3.5" />
-            UK-to-Nigeria Product Requests
+            UK, United States &amp; China to Nigeria
           </span>
           <h1 className="mt-2 font-display text-2xl font-bold text-ink">Abroad Requests ({requests.length})</h1>
         </div>
         <Link
-          href="/abroad/post"
+          href="/abroad"
           className="inline-flex h-10 items-center rounded-xl bg-brand-600 px-4 text-xs font-bold text-white"
         >
-          + Request UK Product
+          + Request from Abroad
         </Link>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          onClick={() => setOriginFilter('all')}
+          className={`rounded-full px-3.5 py-1.5 text-xs font-semibold ${
+            originFilter === 'all'
+              ? 'bg-brand-600 text-white'
+              : 'border border-surface-border bg-white text-ink-muted hover:text-ink'
+          }`}
+        >
+          All Origins
+        </button>
+        {ABROAD_ORIGIN_COUNTRIES.map((country) => (
+          <button
+            key={country}
+            type="button"
+            onClick={() => setOriginFilter(country)}
+            className={`rounded-full px-3.5 py-1.5 text-xs font-semibold ${
+              originFilter === country
+                ? 'bg-brand-600 text-white'
+                : 'border border-surface-border bg-white text-ink-muted hover:text-ink'
+            }`}
+          >
+            {country} → Nigeria
+          </button>
+        ))}
       </div>
 
       {!featureEnabled && (
         <div className="rounded-2xl border border-amber-200 bg-amber-50 p-3 text-xs font-semibold text-amber-950">
-          Marketly Abroad is currently feature-flagged off (`MARKETLY_ENABLE_ABROAD=false`).
+          Marketly Abroad is currently disabled by administrator setting (`MARKETLY_ENABLE_ABROAD=false`).
         </div>
       )}
 
       {requests.length === 0 ? (
         <div className="rounded-3xl border border-dashed border-surface-border bg-white p-10 text-center text-sm text-ink-muted">
-          No UK product requests posted yet.
+          No abroad product requests found for this origin filter.
         </div>
       ) : (
         <div className="space-y-3">
@@ -57,9 +88,14 @@ export default function AbroadRequestsPage() {
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <p className="font-display text-base font-bold text-ink">{r.productName}</p>
-                  <p className="text-xs text-ink-muted">
-                    {r.brand} {r.model} • Max Budget: {formatNaira(r.maxBudgetNgn)} • To {r.destinationCity}, {r.destinationState}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="rounded-full bg-brand-50 px-2.5 py-0.5 text-[11px] font-bold text-brand-800">
+                      {r.purchaseCountry} → Nigeria
+                    </span>
+                    <p className="font-display text-base font-bold text-ink">{r.productName}</p>
+                  </div>
+                  <p className="mt-1 text-xs text-ink-muted">
+                    {r.brand} {r.model} • Qty: {r.quantity ?? 1} • Max Budget: {formatNaira(r.maxBudgetNgn)} • Deliver to {r.destinationCity}, {r.destinationState}
                   </p>
                 </div>
                 <div className="text-right text-xs">
