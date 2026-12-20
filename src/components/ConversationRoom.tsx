@@ -332,15 +332,31 @@ export function ConversationRoom({ conversationId }: { conversationId: string })
             />
             <div className="min-w-0">
               <Link
-                href={`/listings/${listing.id}`}
+                href={
+                  conversation.contextType === 'SERVICE_OFFERING'
+                    ? `/services/${conversation.contextId || listing.id}`
+                    : conversation.contextType === 'JOB_POST'
+                      ? `/jobs/${conversation.contextId || listing.id}`
+                      : conversation.contextType === 'SHIPMENT'
+                        ? '/logistics'
+                        : conversation.contextType === 'ABROAD_REQUEST'
+                          ? `/abroad/requests/${conversation.contextId || listing.id}`
+                          : `/listings/${listing.id}`
+                }
                 className="block truncate text-sm font-bold text-ink hover:underline"
               >
                 {listing.title}
               </Link>
               <div className="flex flex-wrap items-center gap-2 text-xs">
-                <span className="font-extrabold text-brand-700">
-                  {formatNaira(listing.priceNgn)}
-                </span>
+                {(!conversation.contextType || conversation.contextType === 'PRODUCT_LISTING') ? (
+                  <span className="font-extrabold text-brand-700">
+                    {formatNaira(listing.priceNgn)}
+                  </span>
+                ) : (
+                  <span className="rounded-md bg-brand-50 px-2 py-0.5 text-[11px] font-bold uppercase text-brand-800">
+                    {conversation.contextType.replace(/_/g, ' ')}
+                  </span>
+                )}
                 <span className="rounded-md bg-white px-2 py-0.5 text-[11px] font-semibold uppercase text-ink-muted ring-1 ring-surface-border">
                   {listing.status}
                 </span>

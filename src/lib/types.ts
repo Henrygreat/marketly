@@ -228,9 +228,19 @@ export interface ChatMessage {
   createdAt: string;
 }
 
+export type ConversationContextType =
+  | 'PRODUCT_LISTING'
+  | 'SERVICE_OFFERING'
+  | 'JOB_POST'
+  | 'SHIPMENT'
+  | 'ABROAD_REQUEST';
+
 export interface Conversation {
   id: string;
-  listingId: string;
+  listingId: string | null;
+  contextType?: ConversationContextType;
+  contextId?: string | null;
+  contextTitle?: string | null;
   buyerId: string;
   sellerId: string;
   collectionNote: string | null;
@@ -248,6 +258,151 @@ export interface ConversationDetail {
   offers: Offer[];
   blockedByMe: boolean;
   blockedByOther: boolean;
+}
+
+// ---- PHASE 2: MARKETLY JOBS & SERVICES, POWERED BY RUNDJOB ----
+
+export interface ProviderPortfolioItem {
+  id: string;
+  title: string;
+  description: string;
+  imageUrl?: string | null;
+}
+
+export interface ProviderProfile {
+  id: string;
+  userId: string;
+  slug: string;
+  headline: string;
+  description: string;
+  skills: string[];
+  categories: string[];
+  yearsExperience: number;
+  locationsCovered: string[];
+  workMode: 'on_site' | 'remote' | 'both';
+  availability: string;
+  startingPriceNgn: number | null;
+  emergencyAvailable: boolean;
+  portfolio: ProviderPortfolioItem[];
+  qualifications: string[];
+  avgRating: number | null;
+  reviewCount: number;
+  completedJobsCount: number;
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
+  user?: PublicSellerProfile;
+}
+
+export interface ServiceOffering {
+  id: string;
+  providerId: string;
+  userId: string;
+  title: string;
+  description: string;
+  category: string;
+  pricingType: 'fixed' | 'starting_from' | 'hourly' | 'daily' | 'request_quote';
+  priceNgn: number | null;
+  workMode: 'on_site' | 'remote' | 'both';
+  state: string;
+  city: string;
+  locationsCovered: string[];
+  isEmergency: boolean;
+  photos: string[];
+  status: 'draft' | 'active' | 'paused' | 'removed';
+  moderationNote?: string | null;
+  createdAt: string;
+  updatedAt: string;
+  provider?: ProviderProfile;
+}
+
+export type JobPostStatus =
+  | 'DRAFT'
+  | 'PENDING_REVIEW'
+  | 'OPEN'
+  | 'QUOTING'
+  | 'ASSIGNED'
+  | 'IN_PROGRESS'
+  | 'COMPLETION_REQUESTED'
+  | 'COMPLETED'
+  | 'CANCELLED'
+  | 'DISPUTED'
+  | 'REMOVED';
+
+export interface JobPost {
+  id: string;
+  customerId: string;
+  title: string;
+  description: string;
+  category: string;
+  requiredSkills: string[];
+  budgetType: 'fixed' | 'range' | 'quote';
+  budgetMinNgn: number | null;
+  budgetMaxNgn: number | null;
+  state: string;
+  city: string;
+  area: string;
+  workMode: 'on_site' | 'remote' | 'both';
+  desiredStartDate: string | null;
+  quoteDeadline: string | null;
+  urgency: 'low' | 'medium' | 'high' | 'urgent';
+  attachments: string[];
+  status: JobPostStatus;
+  assignedProviderId: string | null;
+  acceptedQuoteId: string | null;
+  moderationNote?: string | null;
+  createdAt: string;
+  updatedAt: string;
+  customer?: PublicSellerProfile;
+  quoteCount?: number;
+}
+
+export interface JobQuoteMilestone {
+  title: string;
+  amountNgn: number;
+  dueWhen?: string;
+}
+
+export interface JobQuote {
+  id: string;
+  jobId: string;
+  providerId: string;
+  providerUserId: string;
+  priceNgn: number;
+  message: string;
+  estimatedDuration: string;
+  proposedStartDate: string | null;
+  milestones: JobQuoteMilestone[];
+  expiresAt: string | null;
+  status: 'PENDING' | 'SHORTLISTED' | 'REVISION_REQUESTED' | 'ACCEPTED' | 'DECLINED' | 'WITHDRAWN';
+  revisionNote: string | null;
+  createdAt: string;
+  updatedAt: string;
+  provider?: ProviderProfile;
+}
+
+export interface JobStatusHistoryEntry {
+  id: string;
+  jobId: string;
+  actorId: string | null;
+  fromStatus: string | null;
+  toStatus: string;
+  note: string;
+  createdAt: string;
+}
+
+export interface ServiceReview {
+  id: string;
+  contextType: 'SERVICE' | 'JOB';
+  targetUserId: string;
+  reviewerId: string;
+  reviewerName?: string;
+  reviewerRole: 'customer' | 'provider';
+  jobId: string | null;
+  serviceId: string | null;
+  rating: number;
+  comment: string;
+  createdAt: string;
 }
 
 export interface SellerReview {

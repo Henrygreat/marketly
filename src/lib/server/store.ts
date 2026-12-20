@@ -8,6 +8,8 @@ import type {
   CallbackRequest,
   CategorySlug,
   ChatMessage,
+  Conversation,
+  ConversationContextType,
   ConversationDetail,
   Listing,
   ListingCondition,
@@ -186,6 +188,58 @@ function saveDb(db: LocalDatabase): void {
     }
     throw err;
   }
+}
+
+export function readLocalDb(): LocalDatabase {
+  return ensureDbFile();
+}
+
+export function writeLocalDb(db: LocalDatabase): void {
+  saveDb(db);
+}
+
+export function requireActiveLocalProfile(db: LocalDatabase, userId: string | null): StoredProfile {
+  return requireActiveProfile(db, userId);
+}
+
+export function enforceLocalRateLimit(
+  db: LocalDatabase,
+  userId: string,
+  action: RateLimitRule['action']
+): void {
+  enforceRateLimit(db, userId, action);
+}
+
+export function buildVirtualContextListing(
+  conv: Conversation,
+  seller: PublicSellerProfile
+): Listing {
+  return {
+    id: conv.contextId || conv.id,
+    sellerId: conv.sellerId,
+    title: conv.contextTitle || 'Marketplace Thread',
+    description: `${(conv.contextType || 'PRODUCT_LISTING').replace(/_/g, ' ')} discussion`,
+    category: conv.contextType === 'JOB_POST' ? 'jobs' : 'services',
+    condition: 'not_applicable',
+    priceNgn: 0,
+    previousPriceNgn: null,
+    minOfferNgn: null,
+    isNegotiable: false,
+    state: seller.state,
+    city: seller.city,
+    area: seller.area || seller.city,
+    attributes: { contextType: conv.contextType || 'PRODUCT_LISTING' },
+    photos: [{ id: 'ctx-ph', url: '/icon.svg', order: 0 }],
+    status: 'active',
+    viewsCount: 0,
+    savesCount: 0,
+    enquiriesCount: 0,
+    isPromoted: false,
+    promotedUntil: null,
+    renewedAt: conv.createdAt,
+    createdAt: conv.createdAt,
+    updatedAt: conv.lastMessageAt,
+  };
 }
 
 export function toPublicSeller(
@@ -1410,10 +1464,13 @@ export const localStore = {
     if (conv.buyerId !== viewerId && conv.sellerId !== viewerId) {
       throw new AppError('You do not have permission to view this conversation.', 403);
     }
-    const listing = db.listings.find((l) => l.id === conv.listingId);
+    const listing = conv.listingId ? db.listings.find((l) => l.id === conv.listingId) : undefined;
     const buyer = db.profiles.find((p) => p.id === conv.buyerId);
     const seller = db.profiles.find((p) => p.id === conv.sellerId);
-    if (!listing || !buyer || !seller) return null;
+    if (!buyer || !seller) return null;
+    if (conv.listingId && !listing) return null;
+    const resolvedSeller = toPublicSeller(seller, conv.shareSellerPhone, db);
+    const effectiveListing = listing ?? buildVirtualContextListing(conv, resolvedSeller);
 
     const messages = db.messages
       .filter((m) => m.conversationId === conv.id)
@@ -1429,9 +1486,9 @@ export const localStore = {
 
     return {
       conversation: conv,
-      listing,
+      listing: effectiveListing,
       buyer: toPublicSeller(buyer, false, db),
-      seller: toPublicSeller(seller, conv.shareSellerPhone, db),
+      seller: resolvedSeller,
       messages,
       offers: offers.map((o) =>
         o.status === 'pending' && o.expiresAt && new Date(o.expiresAt).getTime() < Date.now()
@@ -1624,12 +1681,15 @@ export const localStore = {
 
   appendOfferInternal(
     db: LocalDatabase,
-    conv: { id: string; listingId: string; buyerId: string; sellerId: string; lastMessageAt: string },
+    conv: { id: string; listingId: string | null; buyerId: string; sellerId: string; lastMessageAt: string },
     actorId: string,
     amountNgn: number,
     note?: string,
     parentOfferId?: string | null
   ): Offer {
+    if (!conv.listingId) {
+      throw new AppError('Price offers are only supported on product listing conversations.', 400);
+    }
     const now = new Date().toISOString();
     const proposedBy: 'buyer' | 'seller' = actorId === conv.buyerId ? 'buyer' : 'seller';
 
@@ -2515,7 +2575,7 @@ export const localStore = {
       reviewerId: reviewer.id,
       reviewerName: reviewer.fullName,
       conversationId: conv.id,
-      listingId: conv.listingId,
+      listingId: conv.listingId ?? (conv.contextId || conv.id),
       listingTitle: listing?.title ?? 'Listing',
       rating: Math.min(5, Math.max(1, Math.round(input.rating))),
       comment: input.comment.trim(),
@@ -2812,5 +2872,76 @@ export const localStore = {
 
     saveDb(db);
     return toAdminUserSummary(target);
+  },
+
+  startContextConversation(
+    userId: string | null,
+    input: {
+      recipientId: string;
+      contextType: ConversationContextType;
+      contextId: string;
+      contextTitle: string;
+      initialMessage?: string;
+    }
+  ): ConversationDetail {
+    const db = ensureDbFile();
+    const actor = requireActiveProfile(db, userId);
+    if (actor.id === input.recipientId) {
+      throw new AppError('You cannot start a conversation with yourself.', 400);
+    }
+    const recipient = db.profiles.find((p) => p.id === input.recipientId);
+    if (!recipient || recipient.isSuspended) {
+      throw new AppError('Recipient account is unavailable.', 404);
+    }
+    const blocked = db.blocks.some(
+      (b) =>
+        (b.blockerId === actor.id && b.blockedId === recipient.id) ||
+        (b.blockerId === recipient.id && b.blockedId === actor.id)
+    );
+    if (blocked) {
+      throw new AppError('Messaging is unavailable because one account has blocked the other.', 403);
+    }
+
+    let conv = db.conversations.find(
+      (c) =>
+        (c.contextType || 'PRODUCT_LISTING') === input.contextType &&
+        c.contextId === input.contextId &&
+        ((c.buyerId === actor.id && c.sellerId === recipient.id) ||
+          (c.buyerId === recipient.id && c.sellerId === actor.id))
+    );
+    const now = new Date().toISOString();
+    if (!conv) {
+      conv = {
+        id: `conv-${crypto.randomUUID().slice(0, 8)}`,
+        listingId: null,
+        contextType: input.contextType,
+        contextId: input.contextId,
+        contextTitle: input.contextTitle.trim(),
+        buyerId: actor.id,
+        sellerId: recipient.id,
+        collectionNote: null,
+        shareSellerPhone: false,
+        lastMessageAt: now,
+        createdAt: now,
+      };
+      db.conversations.push(conv);
+    }
+
+    if (input.initialMessage?.trim()) {
+      enforceRateLimit(db, actor.id, 'send_message');
+      db.messages.push({
+        id: `msg-${crypto.randomUUID().slice(0, 8)}`,
+        conversationId: conv.id,
+        senderId: actor.id,
+        kind: 'text',
+        body: input.initialMessage.trim(),
+        offerId: null,
+        createdAt: now,
+      });
+      conv.lastMessageAt = now;
+    }
+
+    saveDb(db);
+    return this.buildConversationDetail(db, conv.id, actor.id)!;
   },
 };

@@ -1,23 +1,39 @@
 'use client';
 
+import { useState } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import {
   Bookmark,
+  Briefcase,
+  ChevronDown,
   Compass,
   HandHelping,
   MessageSquare,
+  Package,
+  Plane,
   PlusCircle,
   ShieldAlert,
+  Truck,
   User,
   Users,
+  Wrench,
 } from 'lucide-react';
 import { hasAnyAdminAccess, hasPermission } from '@/lib/rbac';
 import { useAuth } from './AuthProvider';
 
+const POST_MENU_ITEMS = [
+  { href: '/sell', label: 'Sell an item', desc: 'List a phone, car, property or good', icon: Package },
+  { href: '/account/services', label: 'Offer a service', desc: 'Publish Rundjob services & rates', icon: Wrench },
+  { href: '/post-job', label: 'Post a job', desc: 'Get quotes from verified pros', icon: Briefcase },
+  { href: '/logistics', label: 'Request delivery', desc: 'Local, interstate & heavy shipping', icon: Truck },
+  { href: '/abroad/post', label: 'Request from abroad', desc: 'UK-to-Nigeria sourced items', icon: Plane },
+];
+
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const { user, unreadAlerts, conversationCount, backend } = useAuth();
+  const [postMenuOpen, setPostMenuOpen] = useState(false);
 
   const isActive = (href: string) =>
     href === '/' ? pathname === '/' : pathname.startsWith(href);
@@ -26,8 +42,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     <div className="flex min-h-screen flex-col pb-20 lg:pb-0">
       {/* Desktop & Mobile Top Header */}
       <header className="sticky top-0 z-40 border-b border-surface-border bg-white/95 backdrop-blur">
-        <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-3 px-4 sm:px-6">
-          <div className="flex items-center gap-4 lg:gap-6">
+        <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-2 px-4 sm:px-6">
+          <div className="flex min-w-0 items-center gap-3 lg:gap-5">
             <Link href="/" className="flex shrink-0 items-center gap-2.5">
               <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-brand-600 text-white shadow-sm">
                 <span className="font-display text-lg font-bold leading-none">M</span>
@@ -42,20 +58,40 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               </div>
             </Link>
 
-            <nav className="hidden items-center gap-1 lg:flex" aria-label="Main navigation">
+            <nav className="hidden items-center gap-0.5 lg:flex" aria-label="Main navigation">
               <Link
                 href="/"
-                className={`whitespace-nowrap rounded-lg px-2.5 py-2 text-sm font-medium transition lg:px-3 ${
+                className={`whitespace-nowrap rounded-lg px-2.5 py-2 text-xs font-semibold transition xl:text-sm ${
                   isActive('/')
                     ? 'bg-brand-50 text-brand-700'
                     : 'text-ink-muted hover:bg-surface-muted hover:text-ink'
                 }`}
               >
-                Browse
+                Buy &amp; Sell
+              </Link>
+              <Link
+                href="/services"
+                className={`whitespace-nowrap rounded-lg px-2.5 py-2 text-xs font-semibold transition xl:text-sm ${
+                  isActive('/services') || isActive('/providers')
+                    ? 'bg-brand-50 text-brand-700'
+                    : 'text-ink-muted hover:bg-surface-muted hover:text-ink'
+                }`}
+              >
+                Find a Professional
+              </Link>
+              <Link
+                href="/post-job"
+                className={`whitespace-nowrap rounded-lg px-2.5 py-2 text-xs font-semibold transition xl:text-sm ${
+                  isActive('/post-job') || isActive('/jobs')
+                    ? 'bg-brand-50 text-brand-700'
+                    : 'text-ink-muted hover:bg-surface-muted hover:text-ink'
+                }`}
+              >
+                Post a Job
               </Link>
               <Link
                 href="/requests"
-                className={`whitespace-nowrap rounded-lg px-2.5 py-2 text-sm font-medium transition lg:px-3 ${
+                className={`whitespace-nowrap rounded-lg px-2.5 py-2 text-xs font-semibold transition xl:text-sm ${
                   isActive('/requests')
                     ? 'bg-brand-50 text-brand-700'
                     : 'text-ink-muted hover:bg-surface-muted hover:text-ink'
@@ -65,22 +101,22 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               </Link>
               <Link
                 href="/saved"
-                className={`relative whitespace-nowrap rounded-lg px-2.5 py-2 text-sm font-medium transition lg:px-3 ${
+                className={`relative whitespace-nowrap rounded-lg px-2.5 py-2 text-xs font-semibold transition xl:text-sm ${
                   isActive('/saved')
                     ? 'bg-brand-50 text-brand-700'
                     : 'text-ink-muted hover:bg-surface-muted hover:text-ink'
                 }`}
               >
-                Saved &amp; Alerts
+                Saved
                 {unreadAlerts > 0 && (
-                  <span className="ml-1.5 inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-accent-500 px-1.5 text-[11px] font-bold text-white">
+                  <span className="ml-1 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-accent-500 px-1 text-[10px] font-bold text-white">
                     {unreadAlerts}
                   </span>
                 )}
               </Link>
               <Link
                 href="/inbox"
-                className={`whitespace-nowrap rounded-lg px-2.5 py-2 text-sm font-medium transition lg:px-3 ${
+                className={`whitespace-nowrap rounded-lg px-2.5 py-2 text-xs font-semibold transition xl:text-sm ${
                   isActive('/inbox')
                     ? 'bg-brand-50 text-brand-700'
                     : 'text-ink-muted hover:bg-surface-muted hover:text-ink'
@@ -88,7 +124,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               >
                 Inbox
                 {conversationCount > 0 && (
-                  <span className="ml-1.5 inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-brand-100 px-1.5 text-[11px] font-bold text-brand-800">
+                  <span className="ml-1 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-brand-100 px-1 text-[10px] font-bold text-brand-800">
                     {conversationCount}
                   </span>
                 )}
@@ -96,66 +132,108 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               {hasAnyAdminAccess(user?.role) && (
                 <Link
                   href="/admin"
-                  className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-2 text-sm font-medium transition lg:px-3 ${
-                    pathname === '/admin'
+                  className={`inline-flex items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-2 text-xs font-semibold transition xl:text-sm ${
+                    pathname.startsWith('/admin') && !pathname.startsWith('/admin/administrators')
                       ? 'bg-accent-50 text-accent-700'
                       : 'text-ink-muted hover:bg-surface-muted hover:text-ink'
                   }`}
                 >
-                  <ShieldAlert className="h-4 w-4" />
-                  Moderation
+                  <ShieldAlert className="h-3.5 w-3.5" />
+                  Admin
                 </Link>
               )}
               {hasPermission(user?.role, 'admins.manage') && (
                 <Link
                   href="/admin/administrators"
-                  className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-2 text-sm font-medium transition lg:px-3 ${
+                  className={`inline-flex items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-2 text-xs font-semibold transition xl:text-sm ${
                     pathname.startsWith('/admin/administrators')
                       ? 'bg-brand-50 text-brand-700'
                       : 'text-ink-muted hover:bg-surface-muted hover:text-ink'
                   }`}
                 >
-                  <Users className="h-4 w-4" />
+                  <Users className="h-3.5 w-3.5" />
                   Admins
                 </Link>
               )}
             </nav>
           </div>
 
-          <div className="flex shrink-0 items-center gap-2.5">
+          <div className="flex shrink-0 items-center gap-2">
             {backend === 'local-sandbox' && (
               <span
                 title="Running against persistent local sandbox store; configure DATABASE_URL for production."
-                className="hidden whitespace-nowrap rounded-full border border-surface-border bg-surface-muted px-2.5 py-1 text-[11px] font-medium text-ink-muted xl:inline-block"
+                className="hidden whitespace-nowrap rounded-full border border-surface-border bg-surface-muted px-2 py-1 text-[10px] font-medium text-ink-muted 2xl:inline-block"
               >
                 Local Sandbox
               </span>
             )}
 
             <Link
-              href="/requests"
-              className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl border border-surface-border bg-white px-3 py-2 text-xs font-semibold text-ink hover:bg-surface-muted lg:hidden"
+              href="/services"
+              className="inline-flex items-center gap-1 whitespace-nowrap rounded-xl border border-surface-border bg-white px-2.5 py-2 text-xs font-semibold text-ink hover:bg-surface-muted lg:hidden"
             >
-              <HandHelping className="h-4 w-4 text-brand-600" />
-              Requests
+              <Wrench className="h-3.5 w-3.5 text-brand-600" />
+              Services
             </Link>
 
-            <Link
-              href="/sell"
-              className="hidden items-center gap-1.5 whitespace-nowrap rounded-xl bg-accent-500 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-accent-600 lg:inline-flex"
-            >
-              <PlusCircle className="h-4 w-4" />
-              Post Listing
-            </Link>
+            {/* Primary Posting Dropdown Menu */}
+            <div className="relative">
+              <button
+                type="button"
+                aria-expanded={postMenuOpen}
+                aria-haspopup="menu"
+                onClick={() => setPostMenuOpen((o) => !o)}
+                className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl bg-accent-500 px-3.5 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-accent-600 sm:text-sm"
+              >
+                <PlusCircle className="h-4 w-4" />
+                <span>Post</span>
+                <ChevronDown className="h-3.5 w-3.5" />
+              </button>
+
+              {postMenuOpen && (
+                <>
+                  <div
+                    className="fixed inset-0 z-40"
+                    onClick={() => setPostMenuOpen(false)}
+                    aria-hidden="true"
+                  />
+                  <div
+                    role="menu"
+                    className="absolute right-0 z-50 mt-2 w-72 rounded-2xl border border-surface-border bg-white p-2 shadow-xl"
+                  >
+                    {POST_MENU_ITEMS.map((item) => {
+                      const Icon = item.icon;
+                      return (
+                        <Link
+                          key={item.href}
+                          href={item.href}
+                          role="menuitem"
+                          onClick={() => setPostMenuOpen(false)}
+                          className="flex items-start gap-3 rounded-xl px-3 py-2.5 transition hover:bg-surface-muted"
+                        >
+                          <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-brand-50 text-brand-700">
+                            <Icon className="h-4 w-4" />
+                          </span>
+                          <div>
+                            <p className="text-xs font-bold text-ink">{item.label}</p>
+                            <p className="text-[11px] text-ink-muted">{item.desc}</p>
+                          </div>
+                        </Link>
+                      );
+                    })}
+                  </div>
+                </>
+              )}
+            </div>
 
             <Link
               href="/account"
-              className="inline-flex items-center gap-2 rounded-xl border border-surface-border bg-white px-3 py-2 text-sm font-medium text-ink transition hover:bg-surface-muted"
+              className="inline-flex items-center gap-2 rounded-xl border border-surface-border bg-white px-2.5 py-2 text-sm font-medium text-ink transition hover:bg-surface-muted"
             >
               <span className="flex h-6 w-6 items-center justify-center rounded-full bg-brand-100 text-xs font-bold text-brand-700">
                 {user ? user.fullName.charAt(0).toUpperCase() : <User className="h-3.5 w-3.5" />}
               </span>
-              <span className="hidden max-w-[130px] truncate sm:inline">
+              <span className="hidden max-w-[100px] truncate sm:inline">
                 {user ? user.fullName.split(' ')[0] : 'Sign In'}
               </span>
             </Link>
@@ -169,18 +247,27 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       <footer className="hidden border-t border-surface-border bg-white py-6 text-xs text-ink-muted lg:block">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-6">
           <p>
-            <strong className="font-semibold text-ink">Marketly Nigeria</strong> — Safe local
-            buying &amp; selling. Prices in ₦. Inspect before paying; no online escrow or checkout.
+            <strong className="font-semibold text-ink">Marketly Nigeria</strong> — Products, Rundjob
+            Services &amp; Jobs, and Domestic Logistics. Prices in ₦.
           </p>
-          <div className="flex items-center gap-4">
+          <div className="flex flex-wrap items-center gap-4">
+            <Link href="/services" className="hover:text-ink">
+              Find a Professional
+            </Link>
+            <Link href="/jobs" className="hover:text-ink">
+              Open Jobs
+            </Link>
+            <Link href="/post-job" className="hover:text-ink">
+              Post a Job
+            </Link>
+            <Link href="/logistics" className="hover:text-ink">
+              Logistics
+            </Link>
             <Link href="/requests" className="hover:text-ink">
               Buyer Requests
             </Link>
-            <Link href="/sell" className="hover:text-ink">
-              Sell an Item
-            </Link>
             <Link href="/account" className="hover:text-ink">
-              Verification &amp; Trust
+              Account &amp; Trust
             </Link>
           </div>
         </div>
@@ -241,7 +328,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               isActive('/account') ? 'text-brand-600' : 'text-ink-muted'
             }`}
           >
-            <User className="h-5 w-5" />
+            <HandHelping className="h-5 w-5" />
             <span>Account</span>
           </Link>
         </div>

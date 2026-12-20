@@ -79,6 +79,17 @@ export default function InboxPage() {
             const activeOffer = [...item.offers]
               .reverse()
               .find((o) => o.status === 'pending' || o.status === 'accepted');
+            const ctxType = item.conversation.contextType || 'PRODUCT_LISTING';
+            const ctxLabel =
+              ctxType === 'SERVICE_OFFERING'
+                ? 'Service Enquiry'
+                : ctxType === 'JOB_POST'
+                  ? 'Job Discussion'
+                  : ctxType === 'SHIPMENT'
+                    ? 'Shipment Tracking'
+                    : ctxType === 'ABROAD_REQUEST'
+                      ? 'Abroad Request'
+                      : null;
 
             return (
               <Link
@@ -94,15 +105,23 @@ export default function InboxPage() {
                 />
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <p className="truncate text-sm font-bold text-ink">
-                      {other.businessName || other.fullName}
-                    </p>
+                    <div className="flex items-center gap-2">
+                      <p className="truncate text-sm font-bold text-ink">
+                        {other.businessName || other.fullName}
+                      </p>
+                      {ctxLabel && (
+                        <span className="rounded-full bg-brand-50 px-2 py-0.5 text-[10px] font-bold text-brand-800">
+                          {ctxLabel}
+                        </span>
+                      )}
+                    </div>
                     <span className="text-[11px] text-ink-subtle">
                       {formatRelativeTime(item.conversation.lastMessageAt)}
                     </span>
                   </div>
                   <p className="truncate text-xs font-semibold text-brand-700">
-                    {item.listing.title} • {formatNaira(item.listing.priceNgn)}
+                    {item.listing.title}
+                    {ctxType === 'PRODUCT_LISTING' ? ` • ${formatNaira(item.listing.priceNgn)}` : ''}
                   </p>
                   <p className="mt-1 truncate text-xs text-ink-muted">
                     {lastMsg?.body || 'Conversation opened'}

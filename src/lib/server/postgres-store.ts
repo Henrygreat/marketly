@@ -10,6 +10,7 @@ import type {
   CategorySlug,
   ChatMessage,
   Conversation,
+  ConversationContextType,
   ConversationDetail,
   Listing,
   ListingCondition,
@@ -32,6 +33,7 @@ import type {
   VerificationBadgeType,
 } from '@/lib/types';
 import { maskEmail, maskPhone } from '@/lib/privacy';
+import { buildVirtualContextListing } from './store';
 import {
   canActOnTargetRole,
   getPermissionsForRole,
@@ -573,6 +575,10 @@ function mapMessage(r: DbRow): ChatMessage {
   };
 }
 
+export async function requireActivePostgresUser(pool: Pool, userId: string | null): Promise<Profile> {
+  return requireActiveUser(pool, userId);
+}
+
 async function requireActiveUser(pool: Pool, userId: string | null): Promise<Profile> {
   if (!userId) {
     throw new AppError('Authentication required. Please sign in to continue.', 401);
@@ -751,7 +757,9 @@ async function buildConversationDetailPg(
 
   const [listingRes, buyerRes, sellerRes, msgRes, offerRes, blockRes, metricsMap] =
     await Promise.all([
-      pool.query('select * from public.listings where id = $1', [cRow.listing_id]),
+      cRow.listing_id
+        ? pool.query('select * from public.listings where id = $1', [cRow.listing_id])
+        : Promise.resolve({ rows: [] as DbRow[] }),
       pool.query('select * from public.profiles where id = $1', [cRow.buyer_id]),
       pool.query('select * from public.profiles where id = $1', [cRow.seller_id]),
       pool.query(
@@ -770,12 +778,16 @@ async function buildConversationDetailPg(
       fetchSellerMetricsMapPg(pool, [cRow.seller_id]),
     ]);
 
-  if (!listingRes.rows[0] || !buyerRes.rows[0] || !sellerRes.rows[0]) return null;
+  if (!buyerRes.rows[0] || !sellerRes.rows[0]) return null;
+  if (cRow.listing_id && !listingRes.rows[0]) return null;
   const otherId = cRow.buyer_id === viewerId ? cRow.seller_id : cRow.buyer_id;
 
   const conversation: Conversation = {
     id: cRow.id,
-    listingId: cRow.listing_id,
+    listingId: cRow.listing_id ?? null,
+    contextType: (cRow.context_type as ConversationContextType) || 'PRODUCT_LISTING',
+    contextId: cRow.context_id ?? cRow.listing_id ?? null,
+    contextTitle: cRow.context_title ?? null,
     buyerId: cRow.buyer_id,
     sellerId: cRow.seller_id,
     collectionNote: cRow.collection_note,
@@ -784,15 +796,20 @@ async function buildConversationDetailPg(
     createdAt: new Date(cRow.created_at).toISOString(),
   };
 
+  const resolvedSeller = mapPublicSeller(
+    sellerRes.rows[0],
+    Boolean(cRow.share_seller_phone),
+    metricsMap.get(cRow.seller_id)
+  );
+  const effectiveListing = listingRes.rows[0]
+    ? mapListing(listingRes.rows[0])
+    : buildVirtualContextListing(conversation, resolvedSeller);
+
   return {
     conversation,
-    listing: mapListing(listingRes.rows[0]),
+    listing: effectiveListing,
     buyer: mapPublicSeller(buyerRes.rows[0], false),
-    seller: mapPublicSeller(
-      sellerRes.rows[0],
-      Boolean(cRow.share_seller_phone),
-      metricsMap.get(cRow.seller_id)
-    ),
+    seller: resolvedSeller,
     messages: msgRes.rows.map(mapMessage),
     offers: offerRes.rows.map(mapOffer),
     blockedByMe: blockRes.rows.some((b) => b.blocker_id === viewerId && b.blocked_id === otherId),
@@ -3804,5 +3821,65 @@ export const postgresStore = {
     } finally {
       client.release();
     }
+  },
+
+  async startContextConversation(
+    userId: string | null,
+    input: {
+      recipientId: string;
+      contextType: ConversationContextType;
+      contextId: string;
+      contextTitle: string;
+      initialMessage?: string;
+    }
+  ): Promise<ConversationDetail> {
+    const pool = await ensurePostgresReady();
+    const actor = await requireActiveUser(pool, userId);
+    if (actor.id === input.recipientId) {
+      throw new AppError('You cannot start a conversation with yourself.', 400);
+    }
+    const rRes = await pool.query('select is_suspended from public.profiles where id = $1::text', [
+      input.recipientId,
+    ]);
+    if (!rRes.rows[0] || rRes.rows[0].is_suspended) {
+      throw new AppError('Recipient account is unavailable.', 404);
+    }
+    const blk = await pool.query(
+      `select 1 from public.blocks
+       where (blocker_id = $1::text and blocked_id = $2::text) or (blocker_id = $2::text and blocked_id = $1::text)`,
+      [actor.id, input.recipientId]
+    );
+    if (blk.rowCount && blk.rowCount > 0) {
+      throw new AppError('Messaging is unavailable because one account has blocked the other.', 403);
+    }
+
+    const existing = await pool.query(
+      `select id from public.conversations
+       where context_type = $1::text and context_id = $2::text
+         and ((buyer_id = $3::text and seller_id = $4::text) or (buyer_id = $4::text and seller_id = $3::text))
+       limit 1`,
+      [input.contextType, input.contextId, actor.id, input.recipientId]
+    );
+    let convId = existing.rows[0]?.id as string | undefined;
+    if (!convId) {
+      convId = `conv-${crypto.randomUUID().slice(0, 8)}`;
+      await pool.query(
+        `insert into public.conversations (id, listing_id, context_type, context_id, context_title, buyer_id, seller_id)
+         values ($1::text, null, $2::text, $3::text, $4::text, $5::text, $6::text)`,
+        [convId, input.contextType, input.contextId, input.contextTitle.trim(), actor.id, input.recipientId]
+      );
+    }
+    if (input.initialMessage?.trim()) {
+      await enforcePgRateLimit(pool, actor.id, 'send_message');
+      await pool.query(
+        `insert into public.messages (id, conversation_id, sender_id, kind, body)
+         values ($1::text, $2::text, $3::text, 'text', $4::text)`,
+        [`msg-${crypto.randomUUID().slice(0, 8)}`, convId, actor.id, input.initialMessage.trim()]
+      );
+      await pool.query('update public.conversations set last_message_at = now() where id = $1::text', [
+        convId,
+      ]);
+    }
+    return (await buildConversationDetailPg(pool, convId, actor.id))!;
   },
 };
