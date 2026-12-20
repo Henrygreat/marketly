@@ -15,7 +15,7 @@ export interface DemoAccountOption {
 interface AuthContextValue {
   user: Profile | null;
   loading: boolean;
-  backend: 'supabase' | 'postgres' | 'local-sandbox';
+  backend: 'postgres' | 'local-sandbox';
   demoAccounts: DemoAccountOption[];
   unreadAlerts: number;
   conversationCount: number;
@@ -29,7 +29,7 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<Profile | null>(null);
   const [loading, setLoading] = useState(true);
-  const [backend, setBackend] = useState<'supabase' | 'postgres' | 'local-sandbox'>('local-sandbox');
+  const [backend, setBackend] = useState<'postgres' | 'local-sandbox'>('local-sandbox');
   const [demoAccounts, setDemoAccounts] = useState<DemoAccountOption[]>([]);
   const [unreadAlerts, setUnreadAlerts] = useState(0);
   const [conversationCount, setConversationCount] = useState(0);

@@ -2,7 +2,6 @@ import { NextResponse } from 'next/server';
 import { isPostgresEnabled } from '@/lib/server/repository';
 import { postgresStore } from '@/lib/server/postgres-store';
 import { assertProductionSecurityConfig } from '@/lib/server/production-guard';
-import { isServerSupabaseEnabled } from '@/lib/supabase/server';
 
 export const dynamic = 'force-dynamic';
 
@@ -21,7 +20,7 @@ export async function GET() {
       await postgresStore.ping();
       return NextResponse.json({
         ok: true,
-        backend: isServerSupabaseEnabled() ? 'supabase+postgres' : 'postgres',
+        backend: 'postgres',
         timestamp: new Date().toISOString(),
       });
     } catch (err) {
@@ -35,7 +34,7 @@ export async function GET() {
 
   return NextResponse.json({
     ok: true,
-    backend: isServerSupabaseEnabled() ? 'supabase' : 'local-sandbox',
+    backend: 'local-sandbox',
     timestamp: new Date().toISOString(),
   });
 }

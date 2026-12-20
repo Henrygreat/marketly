@@ -1,6 +1,6 @@
 # Marketly Nigeria
 
-A mobile-first Nigerian classifieds marketplace inspired by the buying and selling workflow of Jiji — built with **Next.js (App Router, TypeScript)**, **Tailwind CSS**, and **PostgreSQL / Supabase**.
+A mobile-first Nigerian classifieds marketplace inspired by the buying and selling workflow of Jiji — built with **Next.js (App Router, TypeScript)**, **Tailwind CSS**, and **PostgreSQL**.
 
 ## Core Capabilities
 
@@ -38,12 +38,9 @@ A mobile-first Nigerian classifieds marketplace inspired by the buying and selli
 ### Backends Supported
 
 1. **PostgreSQL (`DATABASE_URL` set — Recommended for Coolify)**:
-   - Uses `pg` ([src/lib/server/postgres-store.ts](src/lib/server/postgres-store.ts)) and [migrations/postgres/001_initial.sql](migrations/postgres/001_initial.sql).
+   - Uses `pg` ([src/lib/server/postgres-store.ts](src/lib/server/postgres-store.ts)) and versioned SQL migrations in [migrations/postgres](migrations/postgres).
    - With `AUTO_MIGRATE=true` (default), tables initialize automatically on first boot; you can also run `npm run db:migrate` and `npm run db:seed` manually.
-2. **Supabase (`NEXT_PUBLIC_SUPABASE_URL` + `NEXT_PUBLIC_SUPABASE_ANON_KEY` + `DATABASE_URL`)**:
-   - Run `supabase/migrations/0001_initial_schema.sql`, `supabase/migrations/0002_rls_policies.sql`, and `supabase/seed.sql`.
-   - Enables Supabase Auth (`src/middleware.ts`), Supabase Storage (`listing-photos` bucket), and Supabase Realtime in chat (`ConversationRoom.tsx`).
-3. **Local Sandbox (`DATABASE_URL` unset)**:
+2. **Local Sandbox (`DATABASE_URL` unset)**:
    - Runs zero-config using `.local-data/marketly-db.json` and signed HTTP-only cookies.
 
 ## Deploying to Coolify with PostgreSQL

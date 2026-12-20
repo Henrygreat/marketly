@@ -5,7 +5,6 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getCurrentUserId } from '@/lib/server/auth';
 import { AppError } from '@/lib/server/errors';
 import { handleApiError } from '@/lib/server/http';
-import { createServerSupabaseClient, isServerSupabaseEnabled } from '@/lib/supabase/server';
 
 const UPLOAD_DIR =
   process.env.UPLOAD_DIR || path.join(process.cwd(), '.local-data', 'uploads');
@@ -37,22 +36,6 @@ export async function POST(req: NextRequest) {
 
     const bytes = Buffer.from(await file.arrayBuffer());
     const filename = `${userId}-${crypto.randomUUID().slice(0, 8)}.${ext}`;
-
-    if (isServerSupabaseEnabled()) {
-      const supabase = createServerSupabaseClient();
-      if (supabase) {
-        const { error } = await supabase.storage
-          .from('listing-photos')
-          .upload(filename, bytes, { contentType: file.type, upsert: false });
-        if (error) throw new AppError(error.message, 500);
-        const { data: pub } = supabase.storage.from('listing-photos').getPublicUrl(filename);
-        return NextResponse.json({
-          id: `ph-${crypto.randomUUID().slice(0, 8)}`,
-          url: pub.publicUrl,
-          name: file.name,
-        });
-      }
-    }
 
     if (!fs.existsSync(UPLOAD_DIR)) {
       fs.mkdirSync(UPLOAD_DIR, { recursive: true });

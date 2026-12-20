@@ -125,7 +125,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           <div className="flex shrink-0 items-center gap-2.5">
             {backend === 'local-sandbox' && (
               <span
-                title="Running against persistent local sandbox store; configure DATABASE_URL or Supabase env vars for production."
+                title="Running against persistent local sandbox store; configure DATABASE_URL for production."
                 className="hidden whitespace-nowrap rounded-full border border-surface-border bg-surface-muted px-2.5 py-1 text-[11px] font-medium text-ink-muted xl:inline-block"
               >
                 Local Sandbox

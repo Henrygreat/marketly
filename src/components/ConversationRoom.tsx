@@ -19,7 +19,6 @@ import {
 import { formatNaira, formatRelativeTime } from '@/lib/format';
 import { formatNigerianPhoneDisplay } from '@/lib/nigeria';
 import { detectChatScamRisk } from '@/lib/scam-guard';
-import { createBrowserSupabaseClient, isSupabaseConfigured } from '@/lib/supabase/client';
 import type { ConversationDetail } from '@/lib/types';
 import { useAuth } from './AuthProvider';
 import { VerificationBadges } from './VerificationBadges';
@@ -77,45 +76,8 @@ export function ConversationRoom({ conversationId }: { conversationId: string })
   useEffect(() => {
     loadConversation();
     const interval = setInterval(loadConversation, 4000);
-
-    if (!isSupabaseConfigured()) {
-      return () => clearInterval(interval);
-    }
-
-    const supabase = createBrowserSupabaseClient();
-    if (!supabase) {
-      return () => clearInterval(interval);
-    }
-
-    const channel = supabase
-      .channel(`conv:${conversationId}`)
-      .on(
-        'postgres_changes',
-        {
-          event: '*',
-          schema: 'public',
-          table: 'messages',
-          filter: `conversation_id=eq.${conversationId}`,
-        },
-        () => loadConversation()
-      )
-      .on(
-        'postgres_changes',
-        {
-          event: '*',
-          schema: 'public',
-          table: 'offers',
-          filter: `conversation_id=eq.${conversationId}`,
-        },
-        () => loadConversation()
-      )
-      .subscribe();
-
-    return () => {
-      clearInterval(interval);
-      supabase.removeChannel(channel);
-    };
-  }, [loadConversation, conversationId]);
+    return () => clearInterval(interval);
+  }, [loadConversation]);
 
   if (loading) {
     return (

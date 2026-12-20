@@ -9,7 +9,6 @@ import { AppError } from '@/lib/server/errors';
 import { handleApiError } from '@/lib/server/http';
 import { assertProductionSecurityConfig } from '@/lib/server/production-guard';
 import { getStore, isPostgresEnabled } from '@/lib/server/repository';
-import { isServerSupabaseEnabled, createServerSupabaseClient } from '@/lib/supabase/server';
 
 const loginSchema = z.object({
   mode: z.literal('login'),
@@ -55,13 +54,10 @@ export async function GET() {
     const conversations = user ? await store.listUserConversations(user.id) : [];
 
     const allowDemoSwitcher =
-      !isServerSupabaseEnabled() && process.env.NODE_ENV !== 'production';
+      process.env.NODE_ENV !== 'production' &&
+      process.env.MARKETLY_ENABLE_DEMO_ACCOUNTS === 'true';
 
-    const backend = isServerSupabaseEnabled()
-      ? 'supabase'
-      : isPostgresEnabled()
-        ? 'postgres'
-        : 'local-sandbox';
+    const backend = isPostgresEnabled() ? 'postgres' : 'local-sandbox';
 
     return NextResponse.json({
       user,
@@ -81,39 +77,6 @@ export async function POST(req: NextRequest) {
     const body = await req.json();
     const parsed = authActionSchema.parse(body);
     const store = getStore();
-
-    if (isServerSupabaseEnabled()) {
-      const supabase = createServerSupabaseClient();
-      if (!supabase) throw new AppError('Supabase client unavailable.', 500);
-
-      if (parsed.mode === 'login') {
-        const { data, error } = await supabase.auth.signInWithPassword({
-          email: parsed.emailOrPhone,
-          password: parsed.password,
-        });
-        if (error || !data.user) throw new AppError(error?.message || 'Sign-in failed.', 401);
-        const profile = await store.getProfile(data.user.id);
-        return NextResponse.json({
-          user: profile ?? { id: data.user.id, email: data.user.email },
-        });
-      }
-      if (parsed.mode === 'register') {
-        const { data, error } = await supabase.auth.signUp({
-          email: parsed.email,
-          password: parsed.password,
-          options: {
-            data: {
-              full_name: parsed.fullName,
-              state: parsed.state,
-              city: parsed.city,
-            },
-          },
-        });
-        if (error || !data.user) throw new AppError(error?.message || 'Registration failed.', 400);
-        return NextResponse.json({ user: { id: data.user.id, email: data.user.email } });
-      }
-      throw new AppError('Demo account switcher is disabled when Supabase Auth is active.', 400);
-    }
 
     if (parsed.mode === 'register') {
       const profile = await store.registerUser(parsed);
@@ -148,12 +111,7 @@ export async function POST(req: NextRequest) {
 
 export async function DELETE() {
   try {
-    if (isServerSupabaseEnabled()) {
-      const supabase = createServerSupabaseClient();
-      await supabase?.auth.signOut();
-    } else {
-      clearLocalSessionCookie();
-    }
+    clearLocalSessionCookie();
     return NextResponse.json({ ok: true });
   } catch (err) {
     return handleApiError(err);

@@ -22,7 +22,22 @@ export const metadata: Metadata = {
     template: '%s | Marketly',
   },
   description:
-    'Nigeria-first classifieds marketplace for phones, vehicles, electronics, property, furniture, fashion, and local services. Browse locally, verify sellers, negotiate in chat, and collect safely.',
+    'Nigeria-first marketplace for products, Rundjob services and jobs, domestic logistics, and trusted local commerce.',
+  manifest: '/manifest.webmanifest',
+  icons: {
+    icon: [
+      { url: '/favicon.ico', sizes: '32x32', type: 'image/x-icon' },
+      { url: '/icon.svg', type: 'image/svg+xml' },
+      { url: '/icons/icon-192x192.png', sizes: '192x192', type: 'image/png' },
+      { url: '/icons/icon-512x512.png', sizes: '512x512', type: 'image/png' },
+    ],
+    apple: [{ url: '/apple-touch-icon.png', sizes: '180x180', type: 'image/png' }],
+  },
+  appleWebApp: {
+    capable: true,
+    statusBarStyle: 'default',
+    title: 'Marketly',
+  },
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

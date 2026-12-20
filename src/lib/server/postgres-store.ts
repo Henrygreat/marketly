@@ -87,9 +87,16 @@ export async function closePostgresPool(): Promise<void> {
 }
 
 async function runSchemaMigrationsOnly(client: PoolClient): Promise<void> {
-  const migrationPath = path.join(process.cwd(), 'migrations', 'postgres', '001_initial.sql');
-  const sql = fs.readFileSync(migrationPath, 'utf8');
-  await client.query(sql);
+  const migrationsDir = path.join(process.cwd(), 'migrations', 'postgres');
+  const migrationFiles = fs
+    .readdirSync(migrationsDir)
+    .filter((file) => file.endsWith('.sql'))
+    .sort((a, b) => a.localeCompare(b));
+
+  for (const file of migrationFiles) {
+    const sql = fs.readFileSync(path.join(migrationsDir, file), 'utf8');
+    await client.query(sql);
+  }
 }
 
 async function runDemoSeedOnly(

@@ -1,6 +1,5 @@
 import crypto from 'node:crypto';
 import { cookies } from 'next/headers';
-import { isServerSupabaseEnabled, createServerSupabaseClient } from '@/lib/supabase/server';
 import { getSessionSecret, hashCode, hashPassword, verifyPassword } from './password';
 import { getStore } from './repository';
 
@@ -95,14 +94,6 @@ function readCookieFromRequest(req: Request | undefined, name: string): string |
 }
 
 export async function getCurrentUserId(req?: Request): Promise<string | null> {
-  if (isServerSupabaseEnabled()) {
-    const supabase = createServerSupabaseClient();
-    if (!supabase) return null;
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
-    return user?.id ?? null;
-  }
   let cookieValue = readCookieFromRequest(req, SESSION_COOKIE_NAME);
   if (!cookieValue) {
     try {
