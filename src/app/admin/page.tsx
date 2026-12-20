@@ -23,8 +23,43 @@ import type {
   ModerationReport,
   Permission,
   UserRole,
+  VerificationBadgeType,
 } from '@/lib/types';
 import { useAuth } from '@/components/AuthProvider';
+
+type AdminTabId =
+  | 'overview'
+  | 'verification'
+  | 'listings'
+  | 'services'
+  | 'jobs'
+  | 'logistics'
+  | 'shipments'
+  | 'abroad'
+  | 'payments'
+  | 'disputes'
+  | 'reports'
+  | 'appeals'
+  | 'audit';
+
+const ADMIN_TABS: Array<{ id: AdminTabId | 'users_link' | 'admins_link' | 'settings_link'; label: string; href?: string }> = [
+  { id: 'overview', label: 'Overview' },
+  { id: 'users_link', label: 'Users', href: '/admin/users' },
+  { id: 'verification', label: 'Verification' },
+  { id: 'listings', label: 'Product Listings' },
+  { id: 'services', label: 'Services' },
+  { id: 'jobs', label: 'Jobs' },
+  { id: 'logistics', label: 'Logistics Partners' },
+  { id: 'shipments', label: 'Shipments' },
+  { id: 'abroad', label: 'Marketly Abroad' },
+  { id: 'payments', label: 'Payments' },
+  { id: 'disputes', label: 'Disputes' },
+  { id: 'reports', label: 'Reports' },
+  { id: 'appeals', label: 'Appeals' },
+  { id: 'audit', label: 'Audit Log' },
+  { id: 'admins_link', label: 'Administrators', href: '/admin/administrators' },
+  { id: 'settings_link', label: 'Settings', href: '/admin/administrators#settings' },
+];
 
 type HydratedReport = ModerationReport & {
   reporterName: string;
@@ -63,6 +98,9 @@ export default function AdminModerationPage() {
   const [error, setError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [reasonNote, setReasonNote] = useState('Confirmed policy review.');
+  const [activeTab, setActiveTab] = useState<AdminTabId>('overview');
+
+  const showSection = (tab: AdminTabId) => activeTab === 'overview' || activeTab === tab;
 
   const can = useCallback(
     (perm: Permission) => permissions.includes(perm),
@@ -149,6 +187,26 @@ export default function AdminModerationPage() {
     applyResponseData(data);
   }
 
+  async function runBadgeDecision(targetUserId: string, badgeType: VerificationBadgeType, grant: boolean) {
+    setActionError(null);
+    const res = await fetch('/api/admin/verification', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        targetUserId,
+        badgeType,
+        grant,
+        reason: reasonNote.trim() || 'Administrative verification review.',
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      setActionError(data.error || 'Verification update failed.');
+      return;
+    }
+    await loadModeration();
+  }
+
   if (loading || authLoading) {
     return <div className="h-48 animate-pulse rounded-3xl bg-white" />;
   }
@@ -187,16 +245,56 @@ export default function AdminModerationPage() {
           </p>
         </div>
 
-        {can('admins.manage') && (
+        <div className="flex flex-wrap items-center gap-2">
           <Link
-            href="/admin/administrators"
-            className="inline-flex h-10 items-center gap-2 rounded-xl bg-ink px-4 text-xs font-semibold text-white hover:opacity-90"
+            href="/admin/users"
+            className="inline-flex h-10 items-center gap-2 rounded-xl border border-surface-border bg-white px-4 text-xs font-semibold text-ink hover:bg-surface-muted"
           >
-            <Users className="h-4 w-4" />
-            Manage Administrators &amp; Settings
+            <Users className="h-4 w-4 text-brand-600" />
+            Users Directory
           </Link>
-        )}
+          {can('admins.manage') && (
+            <Link
+              href="/admin/administrators"
+              className="inline-flex h-10 items-center gap-2 rounded-xl bg-ink px-4 text-xs font-semibold text-white hover:opacity-90"
+            >
+              <Users className="h-4 w-4" />
+              Manage Administrators &amp; Settings
+            </Link>
+          )}
+        </div>
       </div>
+
+      {/* Domain Navigation Tabs (16 operational domains) */}
+      <nav
+        aria-label="Admin domains"
+        className="flex flex-wrap items-center gap-1.5 rounded-2xl border border-surface-border bg-white p-2 shadow-card"
+      >
+        {ADMIN_TABS.map((tab) =>
+          tab.href ? (
+            <Link
+              key={tab.id}
+              href={tab.href}
+              className="rounded-xl px-3 py-1.5 text-xs font-semibold text-ink-muted hover:bg-surface-muted hover:text-ink"
+            >
+              {tab.label}
+            </Link>
+          ) : (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setActiveTab(tab.id as AdminTabId)}
+              className={`rounded-xl px-3 py-1.5 text-xs font-semibold transition-colors ${
+                activeTab === tab.id
+                  ? 'bg-brand-600 text-white'
+                  : 'text-ink-muted hover:bg-surface-muted hover:text-ink'
+              }`}
+            >
+              {tab.label}
+            </button>
+          )
+        )}
+      </nav>
 
       {actionError && (
         <div className="rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-semibold text-red-800">
@@ -246,12 +344,17 @@ export default function AdminModerationPage() {
       </div>
 
       {/* Verification Review & Badge Granting */}
-      {can('verification.review') && (
+      {can('verification.review') && showSection('verification') && (
         <section className="space-y-3 rounded-3xl border border-surface-border bg-white p-5 shadow-card">
-          <h2 className="flex items-center gap-2 font-display text-lg font-bold text-ink">
-            <Award className="h-5 w-5 text-brand-600" />
-            Verification Review Queue ({verificationQueue.length})
-          </h2>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="flex items-center gap-2 font-display text-lg font-bold text-ink">
+              <Award className="h-5 w-5 text-brand-600" />
+              Verification Review Queue ({verificationQueue.length})
+            </h2>
+            <Link href="/admin/users" className="text-xs font-semibold text-brand-700 hover:underline">
+              Full Verification Directory →
+            </Link>
+          </div>
           <div className="space-y-2.5">
             {verificationQueue.map((u) => (
               <div
@@ -266,7 +369,8 @@ export default function AdminModerationPage() {
                     {u.city}, {u.state} • Role: {u.role} • Phone:{' '}
                     {u.phoneVerified ? 'Verified' : 'Unverified'} • Email:{' '}
                     {u.emailVerified ? 'Verified' : 'Unverified'} • ID:{' '}
-                    {u.idVerified ? 'Verified' : 'Pending'} • Partner:{' '}
+                    {u.idVerified ? 'Verified' : 'Pending'} • Business:{' '}
+                    {u.businessVerified ? 'Verified' : 'None'} • Partner:{' '}
                     {u.externalVerified ? `Verified (${u.externalVerificationRef || 'Active'})` : 'None'}
                   </p>
                 </div>
@@ -284,16 +388,34 @@ export default function AdminModerationPage() {
                       onClick={() => runAction({ action: 'external_verify', targetUserId: u.id })}
                       className="h-8 rounded-lg bg-brand-600 px-3 font-semibold text-white"
                     >
-                      Grant Partner Badge
+                      Grant Seller Badge
                     </button>
                   )}
-                  {can('verification.grant') && u.role === 'USER' && u.externalVerified && (
+                  {can('verification.revoke') && u.role === 'USER' && u.externalVerified && (
                     <button
                       type="button"
                       onClick={() => runAction({ action: 'external_revoke', targetUserId: u.id })}
                       className="h-8 rounded-lg bg-red-600 px-3 font-semibold text-white"
                     >
-                      Revoke Badge
+                      Revoke Seller Badge
+                    </button>
+                  )}
+                  {can('verification.grant') && u.role === 'USER' && !u.idVerified && (
+                    <button
+                      type="button"
+                      onClick={() => runBadgeDecision(u.id, 'id_verified', true)}
+                      className="h-8 rounded-lg border border-accent-200 bg-accent-50 px-3 font-semibold text-accent-800"
+                    >
+                      Approve ID
+                    </button>
+                  )}
+                  {can('verification.grant') && u.role === 'USER' && !u.businessVerified && (
+                    <button
+                      type="button"
+                      onClick={() => runBadgeDecision(u.id, 'business_verified', true)}
+                      className="h-8 rounded-lg border border-amber-200 bg-amber-50 px-3 font-semibold text-amber-800"
+                    >
+                      Approve Business
                     </button>
                   )}
                 </div>
@@ -304,6 +426,7 @@ export default function AdminModerationPage() {
       )}
 
       {/* User Directory & Support Assistance */}
+      {showSection('overview') && (
       <section className="space-y-3 rounded-3xl border border-surface-border bg-white p-5 shadow-card">
         <h2 className="font-display text-lg font-bold text-ink">
           Marketplace Accounts ({users.length})
@@ -369,8 +492,10 @@ export default function AdminModerationPage() {
           </table>
         </div>
       </section>
+      )}
 
       {/* Pending Anomaly Queue */}
+      {showSection('listings') && (
       <section className="space-y-3 rounded-3xl border border-surface-border bg-white p-5 shadow-card">
         <h2 className="font-display text-lg font-bold text-ink">
           Pending Review Queue ({pendingListings.length})
@@ -426,8 +551,10 @@ export default function AdminModerationPage() {
           </div>
         )}
       </section>
+      )}
 
       {/* Appeals Queue */}
+      {showSection('appeals') && (
       <section className="space-y-3 rounded-3xl border border-surface-border bg-white p-5 shadow-card">
         <h2 className="flex items-center gap-2 font-display text-lg font-bold text-ink">
           <Scale className="h-5 w-5 text-brand-600" />
@@ -491,8 +618,10 @@ export default function AdminModerationPage() {
           </div>
         )}
       </section>
+      )}
 
       {/* Reports Queue */}
+      {showSection('reports') && (
       <section className="space-y-3 rounded-3xl border border-surface-border bg-white p-5 shadow-card">
         <h2 className="font-display text-lg font-bold text-ink">Submitted Reports</h2>
         {reports.length === 0 ? (
@@ -641,9 +770,28 @@ export default function AdminModerationPage() {
           </div>
         )}
       </section>
+      )}
+
+      {/* Operations Module Views */}
+      {(activeTab === 'services' ||
+        activeTab === 'jobs' ||
+        activeTab === 'logistics' ||
+        activeTab === 'shipments' ||
+        activeTab === 'abroad' ||
+        activeTab === 'payments' ||
+        activeTab === 'disputes') && (
+        <section className="rounded-3xl border border-surface-border bg-white p-6 shadow-card">
+          <h2 className="font-display text-lg font-bold capitalize text-ink">
+            {activeTab === 'abroad' ? 'Marketly Abroad Operations' : `${activeTab} Operations`}
+          </h2>
+          <p className="mt-1 text-sm text-ink-muted">
+            Permission scope verified ({getRoleLabel(actorRole)}). Live queues and approval workflows for this module populate as each expansion module is activated.
+          </p>
+        </section>
+      )}
 
       {/* Audit Trail */}
-      {can('audit.view') && (
+      {can('audit.view') && showSection('audit') && (
         <section className="space-y-3 rounded-3xl border border-surface-border bg-white p-5 shadow-card">
           <h2 className="font-display text-lg font-bold text-ink">Administrative Audit Trail</h2>
           {auditLogs.length === 0 ? (

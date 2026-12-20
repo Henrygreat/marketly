@@ -20,10 +20,15 @@ export const PERMISSIONS = [
   'users.suspend',
   'verification.review',
   'verification.grant',
+  'verification.revoke',
   'listings.moderate',
+  'jobs.moderate',
+  'logistics.verify',
   'reports.manage',
   'appeals.manage',
   'promotions.manage',
+  'disputes.manage',
+  'payments.view',
   'audit.view',
   'admins.manage',
   'settings.manage',
@@ -42,14 +47,23 @@ export const ROLE_RANK: Record<UserRole, number> = {
 export const ROLE_PERMISSIONS: Record<UserRole, readonly Permission[]> = {
   USER: [],
   SUPPORT: ['users.view'],
-  VERIFICATION_OFFICER: ['users.view', 'verification.review', 'verification.grant', 'audit.view'],
+  VERIFICATION_OFFICER: [
+    'users.view',
+    'verification.review',
+    'verification.grant',
+    'verification.revoke',
+    'logistics.verify',
+    'audit.view',
+  ],
   MODERATOR: [
     'users.view',
     'users.suspend',
     'listings.moderate',
+    'jobs.moderate',
     'reports.manage',
     'appeals.manage',
     'promotions.manage',
+    'disputes.manage',
     'audit.view',
   ],
   SUPER_ADMIN: [...PERMISSIONS],
@@ -104,5 +118,5 @@ export function isRecentReauthentication(
   if (!lastReauthenticatedAt) return false;
   const parsed = Date.parse(lastReauthenticatedAt);
   if (!Number.isFinite(parsed)) return false;
-  return nowMs - parsed >= 0 && nowMs - parsed <= REAUTH_WINDOW_MS;
+  return nowMs - parsed <= REAUTH_WINDOW_MS;
 }

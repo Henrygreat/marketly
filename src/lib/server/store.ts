@@ -19,6 +19,7 @@ import type {
   ModerationAuditLog,
   ModerationReport,
   Offer,
+  PaginatedAdminUsers,
   Permission,
   Profile,
   PublicSellerProfile,
@@ -26,7 +27,9 @@ import type {
   SellerReview,
   SystemSettingsConfig,
   UserRole,
+  VerificationBadgeType,
 } from '@/lib/types';
+import { maskEmail, maskPhone } from '@/lib/privacy';
 import {
   canActOnTargetRole,
   getPermissionsForRole,
@@ -53,8 +56,13 @@ import {
 
 export { AppError };
 
-const DATA_DIR = path.join(process.cwd(), '.local-data');
-const DB_FILE = path.join(DATA_DIR, 'marketly-db.json');
+function getDataDir(): string {
+  return process.env.MARKETLY_DATA_DIR || path.join(process.cwd(), '.local-data');
+}
+
+function getDbFile(): string {
+  return path.join(getDataDir(), 'marketly-db.json');
+}
 
 function defaultSystemSettings(input?: Partial<SystemSettingsConfig>): SystemSettingsConfig {
   return {
@@ -96,19 +104,21 @@ function createEmptyDatabase(): LocalDatabase {
 
 function ensureDbFile(): LocalDatabase {
   assertProductionSecurityConfig();
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
+  const dataDir = getDataDir();
+  const dbFile = getDbFile();
+  if (!fs.existsSync(dataDir)) {
+    fs.mkdirSync(dataDir, { recursive: true });
   }
   const emptyFallback = () =>
     process.env.NODE_ENV === 'production' ? createEmptyDatabase() : createInitialSeedDatabase();
 
-  if (!fs.existsSync(DB_FILE)) {
+  if (!fs.existsSync(dbFile)) {
     const seed = emptyFallback();
-    fs.writeFileSync(DB_FILE, JSON.stringify(seed, null, 2), 'utf8');
+    fs.writeFileSync(dbFile, JSON.stringify(seed, null, 2), 'utf8');
     return seed;
   }
   try {
-    const raw = fs.readFileSync(DB_FILE, 'utf8');
+    const raw = fs.readFileSync(dbFile, 'utf8');
     const parsed = JSON.parse(raw) as Partial<LocalDatabase>;
     const base = emptyFallback();
     return {
@@ -142,28 +152,31 @@ function ensureDbFile(): LocalDatabase {
       sellerReviews: parsed.sellerReviews ?? base.sellerReviews,
       callbackRequests: parsed.callbackRequests ?? [],
       appeals: parsed.appeals ?? [],
+      verificationDecisions: parsed.verificationDecisions ?? [],
       passwordResetTokens: parsed.passwordResetTokens ?? [],
     } as LocalDatabase;
   } catch {
     const seed = emptyFallback();
-    fs.writeFileSync(DB_FILE, JSON.stringify(seed, null, 2), 'utf8');
+    fs.writeFileSync(getDbFile(), JSON.stringify(seed, null, 2), 'utf8');
     return seed;
   }
 }
 
 function saveDb(db: LocalDatabase): void {
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
+  const dataDir = getDataDir();
+  const dbFile = getDbFile();
+  if (!fs.existsSync(dataDir)) {
+    fs.mkdirSync(dataDir, { recursive: true });
   }
   const serialized = JSON.stringify(db, null, 2);
-  const tempFile = `${DB_FILE}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`;
+  const tempFile = `${dbFile}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`;
   fs.writeFileSync(tempFile, serialized, 'utf8');
   try {
-    fs.renameSync(tempFile, DB_FILE);
+    fs.renameSync(tempFile, dbFile);
   } catch (err) {
     const code = (err as NodeJS.ErrnoException)?.code;
     if (code === 'EPERM' || code === 'EBUSY') {
-      fs.writeFileSync(DB_FILE, serialized, 'utf8');
+      fs.writeFileSync(dbFile, serialized, 'utf8');
       try {
         fs.unlinkSync(tempFile);
       } catch {
@@ -201,6 +214,11 @@ export function toPublicSeller(
     phoneVerified: profile.phoneVerified,
     emailVerified: profile.emailVerified,
     idVerified: profile.idVerified,
+    businessVerified: Boolean(profile.businessVerified),
+    verifiedSeller: Boolean(profile.verifiedSeller || profile.externalVerified),
+    verifiedProvider: Boolean(profile.verifiedProvider),
+    verifiedLogisticsPartner: Boolean(profile.verifiedLogisticsPartner),
+    verifiedOverseasAgent: Boolean(profile.verifiedOverseasAgent),
     externalVerified: Boolean(profile.externalVerified),
     isSuspended: profile.isSuspended,
     lastActiveAt: profile.lastActiveAt ?? profile.createdAt,
@@ -217,6 +235,11 @@ export function stripPrivateProfile(profile: StoredProfile): Profile {
   const { passwordHash: _ignoredPassword, tokenVersion: _ignoredVersion, ...rest } = profile;
   return {
     ...rest,
+    businessVerified: Boolean(rest.businessVerified),
+    verifiedSeller: Boolean(rest.verifiedSeller || rest.externalVerified),
+    verifiedProvider: Boolean(rest.verifiedProvider),
+    verifiedLogisticsPartner: Boolean(rest.verifiedLogisticsPartner),
+    verifiedOverseasAgent: Boolean(rest.verifiedOverseasAgent),
     role: normalizeRole(rest.role),
     lastLoginAt: rest.lastLoginAt ?? null,
     lastReauthenticatedAt: rest.lastReauthenticatedAt ?? null,
@@ -289,6 +312,11 @@ function toAdminUserSummary(p: StoredProfile): AdminUserSummary {
     phoneVerified: p.phoneVerified,
     emailVerified: p.emailVerified,
     idVerified: p.idVerified,
+    businessVerified: Boolean(p.businessVerified),
+    verifiedSeller: Boolean(p.verifiedSeller || p.externalVerified),
+    verifiedProvider: Boolean(p.verifiedProvider),
+    verifiedLogisticsPartner: Boolean(p.verifiedLogisticsPartner),
+    verifiedOverseasAgent: Boolean(p.verifiedOverseasAgent),
     externalVerified: Boolean(p.externalVerified),
     externalVerificationRef: p.externalVerificationRef ?? null,
     lastLoginAt: p.lastLoginAt ?? null,
@@ -447,6 +475,11 @@ export const localStore = {
       phoneVerified: false,
       emailVerified: false,
       idVerified: false,
+      businessVerified: false,
+      verifiedSeller: false,
+      verifiedProvider: false,
+      verifiedLogisticsPartner: false,
+      verifiedOverseasAgent: false,
       externalVerified: false,
       externalVerifiedAt: null,
       externalVerificationRef: null,
@@ -735,6 +768,7 @@ export const localStore = {
 
     const now = new Date().toISOString();
     target.externalVerified = input.verified;
+    target.verifiedSeller = input.verified;
     target.externalVerifiedAt = input.verified ? now : null;
     target.externalVerificationRef = input.referenceId;
 
@@ -1954,7 +1988,7 @@ export const localStore = {
       promote_listing: 'promotions.manage',
       unpromote_listing: 'promotions.manage',
       external_verify: 'verification.grant',
-      external_revoke: 'verification.grant',
+      external_revoke: 'verification.revoke',
       review_verification: 'verification.review',
       resolve_appeal: 'appeals.manage',
     };
@@ -2629,5 +2663,154 @@ export const localStore = {
     const db = ensureDbFile();
     if (!userId) throw new AppError('Authentication required.', 401);
     return db.appeals.filter((a) => a.userId === userId);
+  },
+
+  queryAdminUsers(
+    userId: string | null,
+    params: { q?: string; role?: string; status?: string; page?: number; pageSize?: number } = {}
+  ): PaginatedAdminUsers {
+    const db = ensureDbFile();
+    requirePermission(db, userId, 'users.view');
+    const q = (params.q ?? '').trim().toLowerCase();
+    const roleFilter = params.role && params.role !== 'ALL' ? normalizeRole(params.role) : null;
+    const status = params.status || 'all';
+    const page = Math.max(1, Number(params.page ?? 1) || 1);
+    const pageSize = Math.min(100, Math.max(1, Number(params.pageSize ?? 20) || 20));
+
+    const filtered = db.profiles
+      .slice()
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+      .filter((p) => {
+        if (roleFilter && normalizeRole(p.role) !== roleFilter) return false;
+        if (status === 'suspended' && !p.isSuspended) return false;
+        if (status === 'verified_id' && !p.idVerified && !p.businessVerified) return false;
+        if (
+          status === 'verified_badge' &&
+          !p.verifiedSeller &&
+          !p.externalVerified &&
+          !p.verifiedProvider &&
+          !p.verifiedLogisticsPartner &&
+          !p.verifiedOverseasAgent
+        ) {
+          return false;
+        }
+        if (status === 'unverified' && (p.phoneVerified || p.emailVerified || p.idVerified)) return false;
+        if (!q) return true;
+        return (
+          p.fullName.toLowerCase().includes(q) ||
+          p.email.toLowerCase().includes(q) ||
+          (p.phoneE164 ?? '').toLowerCase().includes(q) ||
+          (p.businessName ?? '').toLowerCase().includes(q) ||
+          p.city.toLowerCase().includes(q) ||
+          p.state.toLowerCase().includes(q)
+        );
+      });
+
+    const total = filtered.length;
+    const totalPages = Math.max(1, Math.ceil(total / pageSize));
+    const offset = (page - 1) * pageSize;
+    const items = filtered.slice(offset, offset + pageSize).map((p) => {
+      const summary = toAdminUserSummary(p);
+      return {
+        ...summary,
+        email: maskEmail(summary.email),
+        phoneE164: maskPhone(summary.phoneE164),
+      };
+    });
+
+    return { items, page, pageSize, total, totalPages };
+  },
+
+  setUserVerificationBadge(
+    userId: string | null,
+    input: {
+      targetUserId: string;
+      badgeType: VerificationBadgeType;
+      grant: boolean;
+      reason: string;
+      referenceId?: string;
+    }
+  ): AdminUserSummary {
+    const db = ensureDbFile();
+    const requiredPerm: Permission = input.grant ? 'verification.grant' : 'verification.revoke';
+    const actor = requirePermission(db, userId, requiredPerm);
+    if (!input.reason || input.reason.trim().length < 3) {
+      throw new AppError('Provide a verification reason (at least 3 characters).', 400);
+    }
+    const target = db.profiles.find((p) => p.id === input.targetUserId);
+    if (!target) throw new AppError('Target user not found.', 404);
+    if (target.id === actor.id) {
+      throw new AppError('Administrators cannot modify their own verification badges.', 403);
+    }
+    if (!canActOnTargetRole(actor.role, target.role)) {
+      throw new AppError('Cannot modify verification for equal or higher privilege accounts.', 403);
+    }
+
+    const now = new Date().toISOString();
+    const refId = input.referenceId?.trim() || `VER-${actor.id}-${Date.now()}`;
+    switch (input.badgeType) {
+      case 'id_verified':
+        target.idVerified = input.grant;
+        break;
+      case 'business_verified':
+        target.businessVerified = input.grant;
+        break;
+      case 'verified_seller':
+        target.verifiedSeller = input.grant;
+        target.externalVerified = input.grant;
+        target.externalVerifiedAt = input.grant ? now : null;
+        target.externalVerificationRef = refId;
+        break;
+      case 'verified_provider':
+        target.verifiedProvider = input.grant;
+        break;
+      case 'verified_logistics_partner':
+        target.verifiedLogisticsPartner = input.grant;
+        break;
+      case 'verified_overseas_agent':
+        target.verifiedOverseasAgent = input.grant;
+        break;
+    }
+
+    db.verificationDecisions = db.verificationDecisions ?? [];
+    db.verificationDecisions.unshift({
+      id: `vd-${crypto.randomUUID().slice(0, 8)}`,
+      targetUserId: target.id,
+      actorId: actor.id,
+      verificationType: input.badgeType,
+      action: input.grant ? 'grant' : 'revoke',
+      reason: input.reason.trim(),
+      referenceId: refId,
+      createdAt: now,
+    });
+
+    db.moderationAuditLogs.unshift({
+      id: `aud-${crypto.randomUUID().slice(0, 8)}`,
+      actorId: actor.id,
+      action: input.grant ? 'verification_badge_granted' : 'verification_badge_revoked',
+      targetListingId: null,
+      targetUserId: target.id,
+      reportId: null,
+      reason: input.reason.trim(),
+      metadata: { badgeType: input.badgeType, grant: input.grant, referenceId: refId },
+      createdAt: now,
+    });
+
+    db.alerts.unshift({
+      id: `alt-${crypto.randomUUID().slice(0, 8)}`,
+      userId: target.id,
+      type: 'moderation',
+      title: input.grant
+        ? `Verification badge granted: ${input.badgeType.replace(/_/g, ' ')}`
+        : `Verification badge revoked: ${input.badgeType.replace(/_/g, ' ')}`,
+      body: input.reason.trim(),
+      listingId: null,
+      savedSearchId: null,
+      isRead: false,
+      createdAt: now,
+    });
+
+    saveDb(db);
+    return toAdminUserSummary(target);
   },
 };

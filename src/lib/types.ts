@@ -68,6 +68,11 @@ export interface Profile {
   phoneVerified: boolean;
   emailVerified: boolean;
   idVerified: boolean;
+  businessVerified: boolean;
+  verifiedSeller: boolean;
+  verifiedProvider: boolean;
+  verifiedLogisticsPartner: boolean;
+  verifiedOverseasAgent: boolean;
   externalVerified: boolean;
   externalVerifiedAt: string | null;
   externalVerificationRef: string | null;
@@ -102,12 +107,33 @@ export interface AdminUserSummary {
   phoneVerified: boolean;
   emailVerified: boolean;
   idVerified: boolean;
+  businessVerified: boolean;
+  verifiedSeller: boolean;
+  verifiedProvider: boolean;
+  verifiedLogisticsPartner: boolean;
+  verifiedOverseasAgent: boolean;
   externalVerified: boolean;
   externalVerificationRef: string | null;
   lastLoginAt: string | null;
   lastActiveAt: string;
   mfaEnabled: boolean;
   createdAt: string;
+}
+
+export type VerificationBadgeType =
+  | 'id_verified'
+  | 'business_verified'
+  | 'verified_seller'
+  | 'verified_provider'
+  | 'verified_logistics_partner'
+  | 'verified_overseas_agent';
+
+export interface PaginatedAdminUsers {
+  items: AdminUserSummary[];
+  page: number;
+  pageSize: number;
+  total: number;
+  totalPages: number;
 }
 
 export interface PublicSellerProfile {
@@ -127,6 +153,11 @@ export interface PublicSellerProfile {
   phoneVerified: boolean;
   emailVerified: boolean;
   idVerified: boolean;
+  businessVerified: boolean;
+  verifiedSeller: boolean;
+  verifiedProvider: boolean;
+  verifiedLogisticsPartner: boolean;
+  verifiedOverseasAgent: boolean;
   externalVerified: boolean;
   isSuspended: boolean;
   lastActiveAt: string;
@@ -341,6 +372,13 @@ export interface ModerationAuditLog {
     | 'external_verify'
     | 'external_revoke'
     | 'verification_reviewed'
+    | 'verification_badge_granted'
+    | 'verification_badge_revoked'
+    | 'job_moderated'
+    | 'logistics_partner_verified'
+    | 'dispute_resolved'
+    | 'payment_reconciled'
+    | 'abroad_moderated'
     | 'resolve_appeal'
     | 'role_changed'
     | 'settings_updated'

@@ -21,6 +21,7 @@ import type {
   ModerationAuditLog,
   ModerationReport,
   Offer,
+  PaginatedAdminUsers,
   Permission,
   Profile,
   PublicSellerProfile,
@@ -28,7 +29,9 @@ import type {
   SellerReview,
   SystemSettingsConfig,
   UserRole,
+  VerificationBadgeType,
 } from '@/lib/types';
+import { maskEmail, maskPhone } from '@/lib/privacy';
 import {
   canActOnTargetRole,
   getPermissionsForRole,
@@ -392,6 +395,11 @@ function mapProfile(r: DbRow): Profile {
     phoneVerified: Boolean(r.phone_verified),
     emailVerified: Boolean(r.email_verified),
     idVerified: Boolean(r.id_verified),
+    businessVerified: Boolean(r.business_verified),
+    verifiedSeller: Boolean(r.verified_seller || r.external_verified),
+    verifiedProvider: Boolean(r.verified_provider),
+    verifiedLogisticsPartner: Boolean(r.verified_logistics_partner),
+    verifiedOverseasAgent: Boolean(r.verified_overseas_agent),
     externalVerified: Boolean(r.external_verified),
     externalVerifiedAt: r.external_verified_at ? new Date(r.external_verified_at).toISOString() : null,
     externalVerificationRef: r.external_verification_ref ?? null,
@@ -424,6 +432,11 @@ function mapAdminUserSummary(r: DbRow): AdminUserSummary {
     phoneVerified: Boolean(r.phone_verified),
     emailVerified: Boolean(r.email_verified),
     idVerified: Boolean(r.id_verified),
+    businessVerified: Boolean(r.business_verified),
+    verifiedSeller: Boolean(r.verified_seller || r.external_verified),
+    verifiedProvider: Boolean(r.verified_provider),
+    verifiedLogisticsPartner: Boolean(r.verified_logistics_partner),
+    verifiedOverseasAgent: Boolean(r.verified_overseas_agent),
     externalVerified: Boolean(r.external_verified),
     externalVerificationRef: r.external_verification_ref ?? null,
     lastLoginAt: r.last_login_at ? new Date(r.last_login_at).toISOString() : null,
@@ -462,6 +475,11 @@ function mapPublicSeller(
     phoneVerified: Boolean(r.phone_verified),
     emailVerified: Boolean(r.email_verified),
     idVerified: Boolean(r.id_verified),
+    businessVerified: Boolean(r.business_verified),
+    verifiedSeller: Boolean(r.verified_seller || r.external_verified),
+    verifiedProvider: Boolean(r.verified_provider),
+    verifiedLogisticsPartner: Boolean(r.verified_logistics_partner),
+    verifiedOverseasAgent: Boolean(r.verified_overseas_agent),
     externalVerified: Boolean(r.external_verified),
     isSuspended: Boolean(r.is_suspended),
     lastActiveAt: r.last_active_at ? new Date(r.last_active_at).toISOString() : new Date(r.created_at).toISOString(),
@@ -1244,11 +1262,12 @@ export const postgresStore = {
 
     const updated = await pool.query(
       `update public.profiles set
-        external_verified = $2,
-        external_verified_at = case when $2 then now() else null end,
-        external_verification_ref = $3,
+        external_verified = $2::boolean,
+        verified_seller = $2::boolean,
+        external_verified_at = case when $2::boolean then now() else null end,
+        external_verification_ref = $3::text,
         updated_at = now()
-       where id = $1 returning *`,
+       where id = $1::text returning *`,
       [targetId, input.verified, input.referenceId]
     );
 
@@ -2668,7 +2687,7 @@ export const postgresStore = {
       promote_listing: 'promotions.manage',
       unpromote_listing: 'promotions.manage',
       external_verify: 'verification.grant',
-      external_revoke: 'verification.grant',
+      external_revoke: 'verification.revoke',
       review_verification: 'verification.review',
       resolve_appeal: 'appeals.manage',
     };
@@ -3601,5 +3620,189 @@ export const postgresStore = {
       createdAt: new Date(a.created_at).toISOString(),
       updatedAt: new Date(a.updated_at).toISOString(),
     }));
+  },
+
+  async queryAdminUsers(
+    userId: string | null,
+    params: { q?: string; role?: string; status?: string; page?: number; pageSize?: number } = {}
+  ): Promise<PaginatedAdminUsers> {
+    const pool = await ensurePostgresReady();
+    await requirePermissionUser(pool, userId, 'users.view');
+    const q = (params.q ?? '').trim().toLowerCase();
+    const roleFilter = params.role && params.role !== 'ALL' ? normalizeRole(params.role) : null;
+    const status = params.status || 'all';
+    const page = Math.max(1, Number(params.page ?? 1) || 1);
+    const pageSize = Math.min(100, Math.max(1, Number(params.pageSize ?? 20) || 20));
+    const offset = (page - 1) * pageSize;
+
+    const conditions: string[] = [];
+    const values: unknown[] = [];
+
+    if (roleFilter) {
+      values.push(roleFilter);
+      conditions.push(`role = $${values.length}::text`);
+    }
+    if (status === 'suspended') {
+      conditions.push('is_suspended = true');
+    } else if (status === 'verified_id') {
+      conditions.push('(id_verified = true or business_verified = true)');
+    } else if (status === 'verified_badge') {
+      conditions.push(
+        '(verified_seller = true or external_verified = true or verified_provider = true or verified_logistics_partner = true or verified_overseas_agent = true)'
+      );
+    } else if (status === 'unverified') {
+      conditions.push('(phone_verified = false and email_verified = false and id_verified = false)');
+    }
+    if (q) {
+      values.push(`%${q}%`);
+      const pIdx = `$${values.length}::text`;
+      conditions.push(
+        `(lower(full_name) like ${pIdx} or lower(email) like ${pIdx} or lower(coalesce(phone_e164, '')) like ${pIdx} or lower(coalesce(business_name, '')) like ${pIdx} or lower(city) like ${pIdx} or lower(state) like ${pIdx})`
+      );
+    }
+
+    const whereClause = conditions.length > 0 ? `where ${conditions.join(' and ')}` : '';
+    const countRes = await pool.query<{ c: number }>(
+      `select count(*)::int as c from public.profiles ${whereClause}`,
+      values
+    );
+    const total = Number(countRes.rows[0]?.c ?? 0);
+    const totalPages = Math.max(1, Math.ceil(total / pageSize));
+
+    const dataValues = [...values, pageSize, offset];
+    const limitIdx = `$${dataValues.length - 1}::int`;
+    const offsetIdx = `$${dataValues.length}::int`;
+    const rowsRes = await pool.query(
+      `select * from public.profiles ${whereClause} order by created_at desc limit ${limitIdx} offset ${offsetIdx}`,
+      dataValues
+    );
+
+    const items = rowsRes.rows.map((r) => {
+      const summary = mapAdminUserSummary(r);
+      return {
+        ...summary,
+        email: maskEmail(summary.email),
+        phoneE164: maskPhone(summary.phoneE164),
+      };
+    });
+
+    return { items, page, pageSize, total, totalPages };
+  },
+
+  async setUserVerificationBadge(
+    userId: string | null,
+    input: {
+      targetUserId: string;
+      badgeType: VerificationBadgeType;
+      grant: boolean;
+      reason: string;
+      referenceId?: string;
+    }
+  ): Promise<AdminUserSummary> {
+    const pool = await ensurePostgresReady();
+    const requiredPerm: Permission = input.grant ? 'verification.grant' : 'verification.revoke';
+    const actor = await requirePermissionUser(pool, userId, requiredPerm);
+    if (!input.reason || input.reason.trim().length < 3) {
+      throw new AppError('Provide a verification reason (at least 3 characters).', 400);
+    }
+    if (input.targetUserId === actor.id) {
+      throw new AppError('Administrators cannot modify their own verification badges.', 403);
+    }
+
+    const targetRes = await pool.query('select * from public.profiles where id = $1::text limit 1', [
+      input.targetUserId,
+    ]);
+    const target = targetRes.rows[0];
+    if (!target) throw new AppError('Target user not found.', 404);
+    if (!canActOnTargetRole(actor.role, normalizeRole(target.role))) {
+      throw new AppError('Cannot modify verification for equal or higher privilege accounts.', 403);
+    }
+
+    const refId = input.referenceId?.trim() || `VER-${actor.id}-${Date.now()}`;
+    const colMap: Record<VerificationBadgeType, string> = {
+      id_verified: 'id_verified',
+      business_verified: 'business_verified',
+      verified_seller: 'verified_seller',
+      verified_provider: 'verified_provider',
+      verified_logistics_partner: 'verified_logistics_partner',
+      verified_overseas_agent: 'verified_overseas_agent',
+    };
+    const col = colMap[input.badgeType];
+    if (!col) throw new AppError('Unsupported verification badge type.', 400);
+
+    const client = await pool.connect();
+    try {
+      await client.query('begin');
+      let updatedRow;
+      if (input.badgeType === 'verified_seller') {
+        const uRes = await client.query(
+          `update public.profiles
+           set verified_seller = $2::boolean,
+               external_verified = $2::boolean,
+               external_verified_at = case when $2::boolean then now() else null end,
+               external_verification_ref = $3::text,
+               updated_at = now()
+           where id = $1::text returning *`,
+          [input.targetUserId, input.grant, refId]
+        );
+        updatedRow = uRes.rows[0];
+      } else {
+        const uRes = await client.query(
+          `update public.profiles set ${col} = $2::boolean, updated_at = now() where id = $1::text returning *`,
+          [input.targetUserId, input.grant]
+        );
+        updatedRow = uRes.rows[0];
+      }
+
+      await client.query(
+        `insert into public.verification_decisions (
+          id, target_user_id, actor_id, verification_type, action, reason, reference_id
+        ) values ($1::text, $2::text, $3::text, $4::text, $5::text, $6::text, $7::text)`,
+        [
+          `vd-${crypto.randomUUID().slice(0, 8)}`,
+          input.targetUserId,
+          actor.id,
+          input.badgeType,
+          input.grant ? 'grant' : 'revoke',
+          input.reason.trim(),
+          refId,
+        ]
+      );
+
+      await client.query(
+        `insert into public.moderation_audit_logs (
+          id, actor_id, action, target_user_id, reason, metadata
+        ) values ($1::text, $2::text, $3::text, $4::text, $5::text, $6::jsonb)`,
+        [
+          `aud-${crypto.randomUUID().slice(0, 8)}`,
+          actor.id,
+          input.grant ? 'verification_badge_granted' : 'verification_badge_revoked',
+          input.targetUserId,
+          input.reason.trim(),
+          JSON.stringify({ badgeType: input.badgeType, grant: input.grant, referenceId: refId }),
+        ]
+      );
+
+      await client.query(
+        `insert into public.alerts (id, user_id, type, title, body)
+         values ($1::text, $2::text, 'moderation', $3::text, $4::text)`,
+        [
+          `alt-${crypto.randomUUID().slice(0, 8)}`,
+          input.targetUserId,
+          input.grant
+            ? `Verification badge granted: ${input.badgeType.replace(/_/g, ' ')}`
+            : `Verification badge revoked: ${input.badgeType.replace(/_/g, ' ')}`,
+          input.reason.trim(),
+        ]
+      );
+
+      await client.query('commit');
+      return mapAdminUserSummary(updatedRow);
+    } catch (err) {
+      await client.query('rollback');
+      throw err;
+    } finally {
+      client.release();
+    }
   },
 };

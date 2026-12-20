@@ -15,6 +15,7 @@ import type {
   SavedSearch,
   SellerReview,
   SystemSettingsConfig,
+  VerificationBadgeType,
 } from '@/lib/types';
 import { hashPassword } from './password';
 
@@ -56,6 +57,16 @@ export interface LocalDatabase {
   systemSettings?: SystemSettingsConfig;
   profiles: StoredProfile[];
   verificationChallenges: VerificationChallengeRecord[];
+  verificationDecisions?: Array<{
+    id: string;
+    targetUserId: string;
+    actorId: string | null;
+    verificationType: VerificationBadgeType;
+    action: 'grant' | 'revoke' | 'review';
+    reason: string;
+    referenceId: string | null;
+    createdAt: string;
+  }>;
   passwordResetTokens?: PasswordResetRecord[];
   listings: Listing[];
   savedListings: Array<{ userId: string; listingId: string; createdAt: string }>;
@@ -107,6 +118,11 @@ export function createInitialSeedDatabase(options?: { demoPassword?: string }): 
       phoneVerified: true,
       emailVerified: true,
       idVerified: true,
+      businessVerified: true,
+      verifiedSeller: true,
+      verifiedProvider: false,
+      verifiedLogisticsPartner: false,
+      verifiedOverseasAgent: false,
       externalVerified: true,
       externalVerifiedAt: daysAgo(30),
       externalVerificationRef: 'EXT-PARTNER-001',
@@ -141,6 +157,11 @@ export function createInitialSeedDatabase(options?: { demoPassword?: string }): 
       phoneVerified: true,
       emailVerified: true,
       idVerified: false,
+      businessVerified: false,
+      verifiedSeller: false,
+      verifiedProvider: false,
+      verifiedLogisticsPartner: false,
+      verifiedOverseasAgent: false,
       externalVerified: false,
       externalVerifiedAt: null,
       externalVerificationRef: null,
@@ -176,6 +197,11 @@ export function createInitialSeedDatabase(options?: { demoPassword?: string }): 
       phoneVerified: true,
       emailVerified: true,
       idVerified: true,
+      businessVerified: true,
+      verifiedSeller: false,
+      verifiedProvider: false,
+      verifiedLogisticsPartner: false,
+      verifiedOverseasAgent: false,
       externalVerified: false,
       externalVerifiedAt: null,
       externalVerificationRef: null,
@@ -210,6 +236,11 @@ export function createInitialSeedDatabase(options?: { demoPassword?: string }): 
       phoneVerified: true,
       emailVerified: false,
       idVerified: false,
+      businessVerified: false,
+      verifiedSeller: false,
+      verifiedProvider: false,
+      verifiedLogisticsPartner: false,
+      verifiedOverseasAgent: false,
       externalVerified: false,
       externalVerifiedAt: null,
       externalVerificationRef: null,
