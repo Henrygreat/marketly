@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import {
@@ -34,6 +34,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const { user, unreadAlerts, conversationCount, backend } = useAuth();
   const [postMenuOpen, setPostMenuOpen] = useState(false);
+
+  useEffect(() => {
+    if (!postMenuOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPostMenuOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [postMenuOpen]);
 
   const isActive = (href: string) =>
     href === '/' ? pathname === '/' : pathname.startsWith(href);
@@ -170,7 +179,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
             <Link
               href="/services"
-              className="inline-flex items-center gap-1 whitespace-nowrap rounded-xl border border-surface-border bg-white px-2.5 py-2 text-xs font-semibold text-ink hover:bg-surface-muted lg:hidden"
+              className="hidden items-center gap-1 whitespace-nowrap rounded-xl border border-surface-border bg-white px-2.5 py-2 text-xs font-semibold text-ink hover:bg-surface-muted sm:inline-flex lg:hidden"
             >
               <Wrench className="h-3.5 w-3.5 text-brand-600" />
               Services

@@ -276,9 +276,9 @@ export function BrowseMarketplace({
                 fetchListings({ ct: nextCity });
               }}
               aria-label="Select City or Area"
-              className="h-11 w-full rounded-xl border border-surface-border bg-surface px-3 text-sm font-medium text-ink disabled:opacity-50 focus:border-brand-600 focus:outline-none focus:ring-2 focus:ring-brand-200"
+              className="h-11 w-full truncate rounded-xl border border-surface-border bg-surface px-3 text-sm font-medium text-ink disabled:opacity-50 focus:border-brand-600 focus:outline-none focus:ring-2 focus:ring-brand-200"
             >
-              <option value="">{stateFilter ? 'All cities' : 'Pick state first'}</option>
+              <option value="">{stateFilter ? 'All cities' : 'City / Area'}</option>
               {availableCities.map((c) => (
                 <option key={c} value={c}>
                   {c}
