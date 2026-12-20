@@ -1,9 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { SERVICE_CATEGORIES } from '@/lib/jobs-services';
+import { assertSafeMarketplaceContent } from '@/lib/safety';
 import { getCurrentUserId } from '@/lib/server/auth';
 import { jobsServicesStore } from '@/lib/server/domains/jobs-services';
 import { handleApiError } from '@/lib/server/http';
+
+export const dynamic = 'force-dynamic';
 
 const categorySlugs = SERVICE_CATEGORIES.map((c) => c.slug) as [
   (typeof SERVICE_CATEGORIES)[number]['slug'],
@@ -53,6 +56,7 @@ export async function POST(req: NextRequest) {
     const userId = await getCurrentUserId(req);
     const body = await req.json();
     const parsed = upsertServiceSchema.parse(body);
+    assertSafeMarketplaceContent(`${parsed.title} ${parsed.description}`);
     const service = await jobsServicesStore.upsertServiceOffering(userId, parsed);
     return NextResponse.json({ service }, { status: parsed.id ? 200 : 201 });
   } catch (err) {

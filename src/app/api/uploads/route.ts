@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
+import { validateUploadedBinary } from '@/lib/safety';
 import { getCurrentUserId } from '@/lib/server/auth';
 import { AppError } from '@/lib/server/errors';
 import { handleApiError } from '@/lib/server/http';
@@ -18,12 +19,12 @@ const ALLOWED_MIME: Record<string, string> = {
 
 export async function POST(req: NextRequest) {
   try {
-    const userId = await getCurrentUserId();
+    const userId = await getCurrentUserId(req);
     if (!userId) throw new AppError('Sign in required to upload photos.', 401);
 
     const formData = await req.formData();
     const file = formData.get('file');
-    if (!(file instanceof File)) {
+    if (!(file instanceof Blob)) {
       throw new AppError('Missing image file.', 400);
     }
     if (file.size > 5 * 1024 * 1024) {
@@ -35,6 +36,8 @@ export async function POST(req: NextRequest) {
     }
 
     const bytes = Buffer.from(await file.arrayBuffer());
+    const originalName = typeof (file as File).name === 'string' ? (file as File).name : `upload.${ext}`;
+    validateUploadedBinary(bytes, file.type, originalName);
     const filename = `${userId}-${crypto.randomUUID().slice(0, 8)}.${ext}`;
 
     if (!fs.existsSync(UPLOAD_DIR)) {
@@ -45,7 +48,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({
       id: `ph-${crypto.randomUUID().slice(0, 8)}`,
       url: `/api/uploads/${filename}`,
-      name: file.name,
+      name: originalName,
     });
   } catch (err) {
     return handleApiError(err);

@@ -5,6 +5,8 @@ import { getCurrentUserId } from '@/lib/server/auth';
 import { jobsServicesStore } from '@/lib/server/domains/jobs-services';
 import { handleApiError } from '@/lib/server/http';
 
+export const dynamic = 'force-dynamic';
+
 const categorySlugs = SERVICE_CATEGORIES.map((c) => c.slug) as [
   (typeof SERVICE_CATEGORIES)[number]['slug'],
   ...(typeof SERVICE_CATEGORIES)[number]['slug'][],

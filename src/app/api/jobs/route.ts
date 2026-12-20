@@ -1,9 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { SERVICE_CATEGORIES } from '@/lib/jobs-services';
+import { assertSafeMarketplaceContent } from '@/lib/safety';
 import { getCurrentUserId } from '@/lib/server/auth';
 import { jobsServicesStore } from '@/lib/server/domains/jobs-services';
 import { handleApiError } from '@/lib/server/http';
+
+export const dynamic = 'force-dynamic';
 
 const categorySlugs = SERVICE_CATEGORIES.map((c) => c.slug) as [
   (typeof SERVICE_CATEGORIES)[number]['slug'],
@@ -56,6 +59,7 @@ export async function POST(req: NextRequest) {
     const userId = await getCurrentUserId(req);
     const body = await req.json();
     const parsed = saveJobSchema.parse(body);
+    assertSafeMarketplaceContent(`${parsed.title} ${parsed.description}`);
     if (parsed.publish && parsed.description.trim().length < 20) {
       return NextResponse.json(
         { error: 'Please describe the job scope (at least 20 characters) before publishing.' },

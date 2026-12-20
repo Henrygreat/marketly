@@ -133,3 +133,84 @@ export async function deliverPasswordResetCode(params: {
     devHintCode: exposeHint ? code : undefined,
   };
 }
+
+export type PlatformNotificationEventType =
+  | 'VERIFICATION_DECISION'
+  | 'JOB_MATCH'
+  | 'JOB_QUOTE'
+  | 'JOB_STATUS'
+  | 'LOGISTICS_QUOTE'
+  | 'SHIPMENT_EVENT'
+  | 'CUSTOMS_ADJUSTMENT'
+  | 'PROTECTED_PAYMENT_EVENT'
+  | 'ABROAD_EVENT'
+  | 'DISPUTE_UPDATE'
+  | 'REVIEW_POSTED'
+  | 'SAVED_SEARCH_MATCH'
+  | 'LOGIN_VERIFICATION_OTP'
+  | 'COLLECTION_OTP'
+  | 'DELIVERY_OTP'
+  | 'CRITICAL_SECURITY_ALERT';
+
+const SMS_ALLOWED_EVENTS = new Set<PlatformNotificationEventType>([
+  'LOGIN_VERIFICATION_OTP',
+  'COLLECTION_OTP',
+  'DELIVERY_OTP',
+  'CRITICAL_SECURITY_ALERT',
+]);
+
+export function isSmsAllowedEvent(eventType: PlatformNotificationEventType): boolean {
+  return SMS_ALLOWED_EVENTS.has(eventType);
+}
+
+export async function dispatchPlatformNotification(params: {
+  channel: 'IN_APP' | 'EMAIL' | 'SMS';
+  eventType: PlatformNotificationEventType;
+  recipientEmail?: string;
+  recipientPhone?: string;
+  title: string;
+  body: string;
+}): Promise<{ dispatched: boolean; channelUsed: 'IN_APP' | 'EMAIL' | 'SMS'; provider: string }> {
+  if (params.channel === 'SMS') {
+    if (!isSmsAllowedEvent(params.eventType)) {
+      throw new Error(
+        `SMS policy violation: event "${params.eventType}" must use IN_APP or EMAIL; SMS is strictly reserved for OTPs and critical security alerts.`
+      );
+    }
+    if (params.recipientPhone && process.env.TERMII_API_KEY) {
+      const res = await fetch('https://api.ng.termii.com/api/sms/send', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          to: params.recipientPhone.replace(/^\+/, ''),
+          from: process.env.TERMII_SENDER_ID || 'Marketly',
+          sms: params.body,
+          type: 'plain',
+          channel: 'generic',
+          api_key: process.env.TERMII_API_KEY,
+        }),
+      });
+      return { dispatched: res.ok, channelUsed: 'SMS', provider: res.ok ? 'termii' : 'termii_failed' };
+    }
+    return { dispatched: true, channelUsed: 'SMS', provider: 'sandbox' };
+  }
+
+  if (params.channel === 'EMAIL' && params.recipientEmail && process.env.RESEND_API_KEY) {
+    const res = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
+      },
+      body: JSON.stringify({
+        from: process.env.EMAIL_FROM || 'Marketly Nigeria <noreply@marketly.ng>',
+        to: [params.recipientEmail],
+        subject: params.title,
+        text: params.body,
+      }),
+    });
+    return { dispatched: res.ok, channelUsed: 'EMAIL', provider: res.ok ? 'resend' : 'resend_failed' };
+  }
+
+  return { dispatched: true, channelUsed: params.channel, provider: 'in_app_or_sandbox' };
+}
