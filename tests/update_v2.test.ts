@@ -602,6 +602,68 @@ describe('Marketly Unified Expansion Updates (Abroad UK/USA/China, Delivery Matc
       `select count(*)::int as cnt from public.abroad_requests where purchase_country in ('United Kingdom', 'United States', 'China')`
     );
     expect(check.rows[0].cnt).toBe(3);
+
+    // Production outage regression: populate the exact 10 historical moderation_audit_logs rows
+    // (including verification_badge_granted) and verify re-running ALL migrations 001..008 TWICE
+    // preserves all 10 records, allows current actions, and still rejects invalid actions.
+    const historicalRows: Array<[string, string]> = [
+      ['aud-hist-1', 'external_verify'],
+      ['aud-hist-2', 'external_verify'],
+      ['aud-hist-3', 'security_admin_recovery'],
+      ['aud-hist-4', 'suspend_account'],
+      ['aud-hist-5', 'unsuspend_account'],
+      ['aud-hist-6', 'verification_badge_granted'],
+      ['aud-hist-7', 'verification_badge_granted'],
+      ['aud-hist-8', 'verification_badge_granted'],
+      ['aud-hist-9', 'verification_reviewed'],
+      ['aud-hist-10', 'verification_reviewed'],
+    ];
+    for (const [id, action] of historicalRows) {
+      await pg.query(
+        `insert into public.moderation_audit_logs (id, actor_id, action, reason)
+         values ($1, 'u-pg-1', $2, 'Historical production record')`,
+        [id, action]
+      );
+    }
+
+    // Re-run full initialisation (001..008) TWICE cleanly
+    for (let pass = 0; pass < 2; pass++) {
+      for (const file of allSql) {
+        await pg.exec(fs.readFileSync(path.join(migrationsDir, file), 'utf8'));
+      }
+    }
+
+    const auditCount = await pg.query<{ cnt: number }>(
+      'select count(*)::int as cnt from public.moderation_audit_logs'
+    );
+    expect(auditCount.rows[0].cnt).toBe(10);
+
+    // Confirm current operational actions work
+    for (const currentAction of [
+      'verification_badge_revoked',
+      'job_moderated',
+      'logistics_partner_verified',
+      'dispute_resolved',
+      'payment_reconciled',
+      'abroad_moderated',
+      'role_changed',
+      'settings_updated',
+    ]) {
+      await pg.query(
+        `insert into public.moderation_audit_logs (id, actor_id, action, reason)
+         values ($1, 'u-pg-1', $2, 'Current action check')`,
+        [`aud-cur-${currentAction}`, currentAction]
+      );
+    }
+
+    // Confirm CHECK constraint remains enforced for bogus values
+    await expect(
+      pg.query(
+        `insert into public.moderation_audit_logs (id, actor_id, action, reason)
+         values ('aud-bad-1', 'u-pg-1', 'disallowed_bogus_action', 'Should fail')`
+      )
+    ).rejects.toThrow(/moderation_audit_logs_action_check|check constraint/i);
+
     await pg.close();
   });
 });

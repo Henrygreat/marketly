@@ -201,7 +201,8 @@ create table if not exists public.alerts (
 
 alter table public.alerts drop constraint if exists alerts_type_check;
 alter table public.alerts add constraint alerts_type_check check (type in (
-  'saved_search_match', 'price_drop', 'buyer_request_match', 'callback_request', 'moderation'
+  'saved_search_match', 'price_drop', 'buyer_request_match', 'callback_request', 'moderation',
+  'job_match', 'job_quote', 'job_status', 'logistics_update', 'payment_update', 'abroad_update', 'review_posted'
 ));
 
 create index if not exists idx_alerts_user on public.alerts (user_id, created_at desc);
@@ -331,8 +332,10 @@ alter table public.moderation_audit_logs drop constraint if exists moderation_au
 alter table public.moderation_audit_logs add constraint moderation_audit_logs_action_check check (action in (
   'remove_listing', 'restore_listing', 'approve_listing', 'suspend_account', 'unsuspend_account',
   'resolve_report', 'dismiss_report', 'promote_listing', 'unpromote_listing',
-  'external_verify', 'external_revoke', 'verification_reviewed', 'resolve_appeal',
-  'role_changed', 'settings_updated', 'security_admin_recovery'
+  'external_verify', 'external_revoke', 'verification_reviewed',
+  'verification_badge_granted', 'verification_badge_revoked',
+  'job_moderated', 'logistics_partner_verified', 'dispute_resolved', 'payment_reconciled', 'abroad_moderated',
+  'resolve_appeal', 'role_changed', 'settings_updated', 'security_admin_recovery'
 ));
 
 create table if not exists public.buyer_requests (
