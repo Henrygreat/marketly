@@ -1,15 +1,13 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
   Bookmark,
-  Check,
   ChevronLeft,
   ChevronRight,
   Clock,
-  Copy,
   Flag,
   HandCoins,
   Lock,
@@ -24,7 +22,6 @@ import {
 } from 'lucide-react';
 import { CATEGORY_MAP, CONDITION_LABELS } from '@/lib/categories';
 import {
-  buildWhatsAppShareUrl,
   formatMemberSince,
   formatNaira,
   formatRelativeTime,
@@ -32,6 +29,7 @@ import {
 import type { ListingWithSeller } from '@/lib/types';
 import { useAuth } from './AuthProvider';
 import { ListingCard } from './ListingCard';
+import { SharedVisitTracker, ShareSheetModal } from './ShareSheetModal';
 import { VerificationBadges } from './VerificationBadges';
 
 export function ListingDetailClient({
@@ -56,7 +54,28 @@ export function ListingDetailClient({
 
   // Modals / Drawers
   const [showShareModal, setShowShareModal] = useState(false);
-  const [copied, setCopied] = useState(false);
+  const [fromBoostId, setFromBoostId] = useState<string | null>(null);
+  const boostOpenSentRef = useRef(false);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const bid = new URLSearchParams(window.location.search).get('from_boost');
+    if (bid) {
+      setFromBoostId(bid);
+      if (!boostOpenSentRef.current) {
+        boostOpenSentRef.current = true;
+        fetch('/api/advertising/track', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            eventKind: 'BOOST_OPEN',
+            entityType: 'BOOST',
+            entityId: bid,
+          }),
+        }).catch(() => {});
+      }
+    }
+  }, []);
 
   const [showOfferModal, setShowOfferModal] = useState(false);
   const [offerAmount, setOfferAmount] = useState(String(Math.round(listing.priceNgn * 0.9)));
@@ -80,12 +99,6 @@ export function ListingDetailClient({
 
   const isOwner = user?.id === listing.sellerId;
   const categoryDef = CATEGORY_MAP[listing.category];
-  const whatsAppUrl = buildWhatsAppShareUrl({
-    title: listing.title,
-    priceNgn: listing.priceNgn,
-    location: `${listing.area}, ${listing.city}, ${listing.state}`,
-    url: shareUrl,
-  });
 
   async function handleToggleSave() {
     if (!user) {
@@ -98,12 +111,6 @@ export function ListingDetailClient({
       setSaved(Boolean(data.saved));
       setSavesCount(data.savesCount ?? savesCount);
     }
-  }
-
-  async function handleCopyLink() {
-    await navigator.clipboard.writeText(shareUrl);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
   }
 
   async function handleStartChat(withOffer: boolean) {
@@ -139,6 +146,17 @@ export function ListingDetailClient({
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Could not start conversation.');
+      if (fromBoostId) {
+        fetch('/api/advertising/track', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            eventKind: 'BOOST_ENQUIRY',
+            entityType: 'BOOST',
+            entityId: fromBoostId,
+          }),
+        }).catch(() => {});
+      }
       router.push(`/inbox/${data.conversation.conversation.id}`);
     } catch (e) {
       setChatError(e instanceof Error ? e.message : 'Unable to send enquiry.');
@@ -203,6 +221,7 @@ export function ListingDetailClient({
 
   return (
     <div className="space-y-8">
+      <SharedVisitTracker entityType="LISTING" entityId={listing.id} />
       {/* Breadcrumbs */}
       <nav aria-label="Breadcrumb" className="flex flex-wrap items-center gap-2 text-xs text-ink-muted">
         <Link href="/" className="hover:text-ink hover:underline">
@@ -340,15 +359,22 @@ export function ListingDetailClient({
                   </p>
                 )}
               </div>
-              {listing.isNegotiable ? (
-                <span className="rounded-full bg-brand-50 px-3 py-1 text-xs font-semibold text-brand-700">
-                  Negotiable
-                </span>
-              ) : (
-                <span className="rounded-full bg-surface-muted px-3 py-1 text-xs font-semibold text-ink-muted">
-                  Firm Price
-                </span>
-              )}
+              <div className="flex flex-wrap items-center gap-1.5">
+                {listing.isPromoted && (
+                  <span className="rounded-full border border-accent-200 bg-accent-50 px-2.5 py-1 text-[11px] font-bold uppercase tracking-wider text-accent-700">
+                    Sponsored
+                  </span>
+                )}
+                {listing.isNegotiable ? (
+                  <span className="rounded-full bg-brand-50 px-3 py-1 text-xs font-semibold text-brand-700">
+                    Negotiable
+                  </span>
+                ) : (
+                  <span className="rounded-full bg-surface-muted px-3 py-1 text-xs font-semibold text-ink-muted">
+                    Firm Price
+                  </span>
+                )}
+              </div>
             </div>
 
             {listing.status === 'pending_review' && (
@@ -596,73 +622,19 @@ export function ListingDetailClient({
         </section>
       )}
 
-      {/* WhatsApp & Link Share Modal */}
-      {showShareModal && (
-        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/45 p-4 sm:items-center">
-          <div className="w-full max-w-md rounded-3xl bg-white p-5 shadow-elevated">
-            <div className="flex items-center justify-between">
-              <h3 className="font-display text-lg font-bold text-ink">Share Listing</h3>
-              <button
-                type="button"
-                aria-label="Close share dialog"
-                onClick={() => setShowShareModal(false)}
-                className="rounded-lg p-1.5 text-ink-muted hover:bg-surface-muted"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-
-            <p className="mt-1 text-xs text-ink-muted">
-              WhatsApp link preview showing item photo, title, and price:
-            </p>
-
-            {/* WhatsApp Preview Card */}
-            <div className="mt-3 overflow-hidden rounded-2xl border border-surface-border bg-[#E7F8EE]">
-              <div className="flex gap-3 p-3">
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  src={photos[0].url}
-                  alt={listing.title}
-                  className="h-20 w-24 shrink-0 rounded-xl object-cover bg-white"
-                />
-                <div className="min-w-0 flex-1">
-                  <p className="text-[11px] font-bold uppercase tracking-wider text-brand-700">
-                    Marketly Nigeria
-                  </p>
-                  <p className="line-clamp-2 text-sm font-bold text-ink">{listing.title}</p>
-                  <p className="mt-1 text-base font-extrabold text-brand-700">
-                    {formatNaira(listing.priceNgn)}
-                  </p>
-                  <p className="truncate text-[11px] text-ink-muted">
-                    {listing.city}, {listing.state}
-                  </p>
-                </div>
-              </div>
-            </div>
-
-            <div className="mt-4 flex flex-col gap-2.5">
-              <a
-                href={whatsAppUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="flex h-11 items-center justify-center gap-2 rounded-xl bg-[#25D366] text-sm font-bold text-white shadow-sm hover:brightness-95"
-              >
-                <Share2 className="h-4 w-4" />
-                Share on WhatsApp
-              </a>
-
-              <button
-                type="button"
-                onClick={handleCopyLink}
-                className="flex h-11 items-center justify-center gap-2 rounded-xl border border-surface-border bg-surface text-sm font-semibold text-ink hover:bg-surface-muted"
-              >
-                {copied ? <Check className="h-4 w-4 text-brand-600" /> : <Copy className="h-4 w-4" />}
-                {copied ? 'Link copied!' : 'Copy shareable link'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Share Modal (WhatsApp, Facebook, X, Telegram, Copy, Native, Share Card) */}
+      <ShareSheetModal
+        open={showShareModal}
+        onClose={() => setShowShareModal(false)}
+        entityType="LISTING"
+        entityId={listing.id}
+        title={listing.title}
+        priceText={formatNaira(listing.priceNgn)}
+        locationText={`${listing.city}, ${listing.state}`}
+        imageUrl={photos[0]?.url}
+        shareUrl={shareUrl}
+        kindLabel={categoryDef.shortLabel}
+      />
 
       {/* Make an Offer Modal */}
       {showOfferModal && (

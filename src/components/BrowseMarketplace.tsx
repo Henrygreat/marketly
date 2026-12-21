@@ -11,12 +11,26 @@ import {
   X,
 } from 'lucide-react';
 import Link from 'next/link';
+import type { AdCampaign, BoostRequest } from '@/lib/advertising';
 import { CATEGORIES, CATEGORY_MAP, CONDITION_LABELS } from '@/lib/categories';
 import { ALL_STATES, getCitiesForState } from '@/lib/nigeria';
 import type { CategorySlug, ListingCondition, ListingWithSeller } from '@/lib/types';
+import { SponsorBannerSlot, VideoSponsorSlot } from './AdPlacementWidgets';
 import { useAuth } from './AuthProvider';
 import { CategoryIcon } from './CategoryIcon';
 import { ListingCard } from './ListingCard';
+
+interface PlacementsResponse {
+  banners: {
+    homepage_sponsor_banner: AdCampaign[];
+    category_sponsor_banner: AdCampaign[];
+  };
+  videoSponsor: AdCampaign | null;
+  boosts: {
+    featuredListingBoosts: BoostRequest[];
+    searchListingBoosts: BoostRequest[];
+  };
+}
 
 export function BrowseMarketplace({
   initialListings,
@@ -42,6 +56,50 @@ export function BrowseMarketplace({
 
   const [savingSearch, setSavingSearch] = useState(false);
   const [saveSearchNotice, setSaveSearchNotice] = useState<string | null>(null);
+  const [adData, setAdData] = useState<PlacementsResponse | null>(null);
+
+  useEffect(() => {
+    const surface = category ? 'category' : 'homepage';
+    const qs = new URLSearchParams({ surface });
+    if (category) qs.set('category', category);
+    if (stateFilter) qs.set('state', stateFilter);
+    if (query.trim()) qs.set('q', query.trim());
+    if (listings.length > 0) {
+      qs.set('candidateIds', listings.map((l) => l.id).join(','));
+    }
+    fetch(`/api/advertising/placements?${qs.toString()}`, { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((d) => {
+        if (d) setAdData(d);
+      })
+      .catch(() => {});
+  }, [category, stateFilter, query, listings]);
+
+  const listingMap = useMemo(() => new Map(listings.map((l) => [l.id, l])), [listings]);
+  const featuredCards = useMemo(() => {
+    const out: Array<{ listing: ListingWithSeller; boostId: string }> = [];
+    for (const b of adData?.boosts?.featuredListingBoosts ?? []) {
+      const item = listingMap.get(b.targetId);
+      if (item) out.push({ listing: item, boostId: b.id });
+    }
+    return out;
+  }, [adData, listingMap]);
+
+  const featuredIds = useMemo(() => new Set(featuredCards.map((c) => c.listing.id)), [featuredCards]);
+  const searchBoostMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const b of adData?.boosts?.searchListingBoosts ?? []) {
+      if (!featuredIds.has(b.targetId)) map.set(b.targetId, b.id);
+    }
+    return map;
+  }, [adData, featuredIds]);
+
+  const deduplicatedListings = useMemo(() => {
+    const nonDup = listings.filter((l) => !featuredIds.has(l.id));
+    const boosted = nonDup.filter((l) => searchBoostMap.has(l.id));
+    const rest = nonDup.filter((l) => !searchBoostMap.has(l.id));
+    return [...boosted, ...rest];
+  }, [listings, featuredIds, searchBoostMap]);
 
   const availableCities = useMemo(
     () => (stateFilter ? getCitiesForState(stateFilter) : []),
@@ -332,6 +390,44 @@ export function BrowseMarketplace({
         </div>
       </section>
 
+      {/* Homepage Sponsor Banner OR Category Sponsor Banner (collapses when disabled/empty) */}
+      {category ? (
+        <SponsorBannerSlot
+          campaign={adData?.banners?.category_sponsor_banner?.[0]}
+          placementSlug="category_sponsor_banner"
+        />
+      ) : (
+        <SponsorBannerSlot
+          campaign={adData?.banners?.homepage_sponsor_banner?.[0]}
+          placementSlug="homepage_sponsor_banner"
+        />
+      )}
+
+      {/* Homepage Featured Listings Carousel */}
+      {featuredCards.length > 0 && (
+        <section className="space-y-3" aria-label="Featured Sponsored Listings">
+          <div className="flex items-center justify-between">
+            <h2 className="font-display text-lg font-bold text-ink">
+              Featured Listings
+            </h2>
+            <span className="rounded-full bg-surface-muted px-2.5 py-0.5 text-[11px] font-semibold text-ink-muted">
+              Sponsored
+            </span>
+          </div>
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4 sm:gap-4">
+            {featuredCards.map((c) => (
+              <ListingCard
+                key={c.listing.id}
+                listing={c.listing}
+                boostId={c.boostId}
+                placementSlug="homepage_featured_listings"
+                forceSponsored
+              />
+            ))}
+          </div>
+        </section>
+      )}
+
       {/* Filter Toolbar & Category-Specific Filters */}
       <section className="rounded-2xl border border-surface-border bg-white p-4 shadow-card">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -593,12 +689,34 @@ export function BrowseMarketplace({
         </div>
       )}
 
-      {/* Listing Cards Grid */}
-      {!loading && listings.length > 0 && (
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4 sm:gap-4">
-          {listings.map((item) => (
-            <ListingCard key={item.id} listing={item} />
-          ))}
+      {/* Listing Cards Grid + Tap-to-Play Video Sponsor below first group */}
+      {!loading && deduplicatedListings.length > 0 && (
+        <div className="space-y-6">
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4 sm:gap-4">
+            {deduplicatedListings.slice(0, 4).map((item) => (
+              <ListingCard
+                key={item.id}
+                listing={item}
+                boostId={searchBoostMap.get(item.id)}
+                placementSlug="category_search_results"
+              />
+            ))}
+          </div>
+
+          <VideoSponsorSlot campaign={adData?.videoSponsor} />
+
+          {deduplicatedListings.length > 4 && (
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4 sm:gap-4">
+              {deduplicatedListings.slice(4).map((item) => (
+                <ListingCard
+                  key={item.id}
+                  listing={item}
+                  boostId={searchBoostMap.get(item.id)}
+                  placementSlug="category_search_results"
+                />
+              ))}
+            </div>
+          )}
         </div>
       )}
     </div>

@@ -11,8 +11,11 @@ import {
   PlusCircle,
   Search,
   Send,
+  Share2,
+  Sparkles,
   XCircle,
 } from 'lucide-react';
+import type { AdCampaign, BoostRequest } from '@/lib/advertising';
 import { CATEGORIES, CATEGORY_MAP } from '@/lib/categories';
 import { formatNaira, formatRelativeTime } from '@/lib/format';
 import { ALL_STATES, getCitiesForState } from '@/lib/nigeria';
@@ -24,7 +27,11 @@ import type {
   ListingWithSeller,
   PublicSellerProfile,
 } from '@/lib/types';
+import { BoostImpressionMarker, SponsorBannerSlot } from '@/components/AdPlacementWidgets';
 import { useAuth } from '@/components/AuthProvider';
+import { BoostPostModal } from '@/components/BoostPostModal';
+import { OwnerBoostPanel } from '@/components/OwnerBoostPanel';
+import { ShareSheetModal, SharedVisitTracker } from '@/components/ShareSheetModal';
 
 type HydratedRequest = BuyerRequest & {
   buyer: PublicSellerProfile;
@@ -63,6 +70,30 @@ export default function BuyerRequestsPage() {
   const [attachListingId, setAttachListingId] = useState('');
   const [responseMsg, setResponseMsg] = useState('');
   const [startingChatFor, setStartingChatFor] = useState<string | null>(null);
+  const [boostTarget, setBoostTarget] = useState<{ id: string; title: string } | null>(null);
+  const [boostRefreshKey, setBoostRefreshKey] = useState(0);
+  const [shareTarget, setShareTarget] = useState<HydratedRequest | null>(null);
+  const [adData, setAdData] = useState<{
+    banner?: AdCampaign | null;
+    boostMap: Map<string, BoostRequest>;
+  }>({ banner: null, boostMap: new Map() });
+
+  useEffect(() => {
+    const qs = new URLSearchParams({ surface: 'buyer_requests' });
+    if (filterCategory) qs.set('category', filterCategory);
+    if (filterState) qs.set('state', filterState);
+    fetch(`/api/advertising/placements?${qs.toString()}`, { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((d) => {
+        if (!d) return;
+        const list = (d.boosts?.buyerRequestBoosts ?? []) as BoostRequest[];
+        setAdData({
+          banner: d.banners?.buyer_requests?.[0] ?? null,
+          boostMap: new Map(list.map((b) => [b.targetId, b])),
+        });
+      })
+      .catch(() => {});
+  }, [filterCategory, filterState, requests]);
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -91,7 +122,7 @@ export default function BuyerRequestsPage() {
   }, [loadData]);
 
   const filteredRequests = useMemo(() => {
-    return requests.filter((req) => {
+    const base = requests.filter((req) => {
       if (filterStatus === 'open' && req.status !== 'open') return false;
       if (filterCategory && req.category !== filterCategory) return false;
       if (filterState && req.state !== filterState) return false;
@@ -102,7 +133,10 @@ export default function BuyerRequestsPage() {
       }
       return true;
     });
-  }, [requests, filterStatus, filterCategory, filterState, searchQuery]);
+    const sponsored = base.filter((r) => adData.boostMap.has(r.id));
+    const organic = base.filter((r) => !adData.boostMap.has(r.id));
+    return [...sponsored, ...organic];
+  }, [requests, filterStatus, filterCategory, filterState, searchQuery, adData.boostMap]);
 
   async function handleCreateRequest(e: React.FormEvent) {
     e.preventDefault();
@@ -392,6 +426,8 @@ export default function BuyerRequestsPage() {
       )}
 
       {/* Requests Feed */}
+      <SponsorBannerSlot campaign={adData.banner} placementSlug="buyer_requests" />
+      {user && <OwnerBoostPanel refreshKey={boostRefreshKey} />}
       {loading ? (
         <div className="space-y-3">
           {[1, 2].map((i) => (
@@ -406,14 +442,24 @@ export default function BuyerRequestsPage() {
         <div className="space-y-4">
           {filteredRequests.map((req) => {
             const isOwner = user?.id === req.buyerId;
+            const activeBoost = adData.boostMap.get(req.id);
             return (
               <article
                 key={req.id}
+                id={`req-${req.id}`}
                 className="space-y-3 rounded-3xl border border-surface-border bg-white p-5 shadow-card"
               >
+                {activeBoost && (
+                  <BoostImpressionMarker boostId={activeBoost.id} placementSlug="buyer_requests" />
+                )}
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div>
                     <div className="flex flex-wrap items-center gap-2">
+                      {activeBoost && (
+                        <span className="rounded-full bg-ink px-2.5 py-0.5 text-[11px] font-bold uppercase text-white">
+                          Sponsored
+                        </span>
+                      )}
                       <span className="rounded-full bg-brand-50 px-2.5 py-0.5 text-[11px] font-bold text-brand-700">
                         {CATEGORY_MAP[req.category].shortLabel}
                       </span>
@@ -446,10 +492,28 @@ export default function BuyerRequestsPage() {
 
                 <p className="text-sm text-ink-muted">{req.description}</p>
 
-                {/* Buyer Owner Controls */}
-                {isOwner && (
-                  <div className="flex flex-wrap gap-2 pt-1">
-                    {req.status === 'open' ? (
+                {/* Owner & Share Controls */}
+                <div className="flex flex-wrap gap-2 pt-1">
+                  {isOwner && req.status === 'open' && (
+                    <button
+                      type="button"
+                      onClick={() => setBoostTarget({ id: req.id, title: req.title })}
+                      className="inline-flex h-8 items-center gap-1 rounded-xl border border-accent-200 bg-accent-50 px-3 text-xs font-semibold text-accent-800 hover:bg-accent-100"
+                    >
+                      <Sparkles className="h-3.5 w-3.5" />
+                      Boost this request
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setShareTarget(req)}
+                    className="inline-flex h-8 items-center gap-1 rounded-xl border border-surface-border bg-surface px-3 text-xs font-semibold text-ink hover:bg-surface-muted"
+                  >
+                    <Share2 className="h-3.5 w-3.5" />
+                    Share
+                  </button>
+                  {isOwner && (
+                    req.status === 'open' ? (
                       <>
                         <button
                           type="button"
@@ -476,9 +540,9 @@ export default function BuyerRequestsPage() {
                       >
                         Reopen Request
                       </button>
-                    )}
-                  </div>
-                )}
+                    )
+                  )}
+                </div>
 
                 {/* Existing Responses */}
                 {req.responses.length > 0 && (
@@ -583,6 +647,36 @@ export default function BuyerRequestsPage() {
           })}
         </div>
       )}
+      {boostTarget && (
+        <BoostPostModal
+          open={Boolean(boostTarget)}
+          onClose={() => setBoostTarget(null)}
+          targetType="BUYER_REQUEST"
+          targetId={boostTarget.id}
+          targetTitle={boostTarget.title}
+          onSubmitted={() => setBoostRefreshKey((k) => k + 1)}
+        />
+      )}
+
+      {shareTarget && (
+        <ShareSheetModal
+          open={Boolean(shareTarget)}
+          onClose={() => setShareTarget(null)}
+          entityType="BUYER_REQUEST"
+          entityId={shareTarget.id}
+          title={shareTarget.title}
+          priceText={`Budget ${formatNaira(shareTarget.maxBudgetNgn)}`}
+          locationText={`${shareTarget.city}, ${shareTarget.state}`}
+          shareUrl={
+            typeof window !== 'undefined'
+              ? `${window.location.origin}/requests#req-${shareTarget.id}`
+              : `/requests#req-${shareTarget.id}`
+          }
+          kindLabel="Buyer Request"
+        />
+      )}
+
+      <SharedVisitTracker entityType="BUYER_REQUEST" entityId="requests-feed" />
     </div>
   );
 }

@@ -3,7 +3,9 @@
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { Plane, ShieldCheck } from 'lucide-react';
+import type { AdCampaign, BoostRequest } from '@/lib/advertising';
 import { AbroadRequestForm } from '@/components/AbroadRequestForm';
+import { BoostImpressionMarker, SponsorBannerSlot } from '@/components/AdPlacementWidgets';
 import {
   ABROAD_CORRIDOR_NOTE,
   ABROAD_CUSTOMS_DISCLAIMER,
@@ -18,6 +20,8 @@ export default function AbroadHubPage() {
   const [originFilter, setOriginFilter] = useState<'all' | AbroadOriginCountry>('all');
   const [agents, setAgents] = useState<OverseasAgentProfile[]>([]);
   const [requests, setRequests] = useState<AbroadRequest[]>([]);
+  const [abroadAdBanner, setAbroadAdBanner] = useState<AdCampaign | null>(null);
+  const [abroadBoostMap, setAbroadBoostMap] = useState<Map<string, BoostRequest>>(new Map());
 
   useEffect(() => {
     const qs = originFilter !== 'all' ? `?origin=${encodeURIComponent(originFilter)}` : '';
@@ -30,6 +34,17 @@ export default function AbroadHubPage() {
     fetch('/api/abroad/agents?scope=public', { cache: 'no-store' })
       .then((res) => (res.ok ? res.json() : { agents: [] }))
       .then((d) => setAgents(d.agents ?? []));
+    const adQs = new URLSearchParams({ surface: 'abroad' });
+    if (originFilter !== 'all') adQs.set('originCountry', originFilter);
+    fetch(`/api/advertising/placements?${adQs.toString()}`, { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((d) => {
+        if (!d) return;
+        setAbroadAdBanner(d.banners?.request_from_abroad?.[0] ?? null);
+        const list = (d.boosts?.abroadRequestBoosts ?? []) as BoostRequest[];
+        setAbroadBoostMap(new Map(list.map((b) => [b.targetId, b])));
+      })
+      .catch(() => {});
   }, [originFilter]);
 
   const filteredAgents =
@@ -75,6 +90,8 @@ export default function AbroadHubPage() {
           Marketly Abroad sourcing is currently disabled by administrator configuration (`MARKETLY_ENABLE_ABROAD=false`).
         </div>
       )}
+
+      <SponsorBannerSlot campaign={abroadAdBanner} placementSlug="request_from_abroad" />
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         <div className="lg:col-span-7">
@@ -123,23 +140,36 @@ export default function AbroadHubPage() {
               </p>
             ) : (
               <div className="space-y-2">
-                {requests.slice(0, 5).map((r) => (
-                  <Link
-                    key={r.id}
-                    href={`/abroad/requests/${r.id}`}
-                    className="block rounded-2xl border border-surface-border bg-surface p-3 text-xs transition hover:border-brand-300"
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <span className="font-bold text-ink">{r.productName}</span>
-                      <span className="shrink-0 rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-bold uppercase text-indigo-800">
-                        {r.purchaseCountry}
-                      </span>
-                    </div>
-                    <p className="mt-1 text-ink-muted">
-                      Qty {r.quantity ?? 1} • Budget {formatNaira(r.maxBudgetNgn)} • {r.destinationCity}, {r.destinationState} • {formatRelativeTime(r.createdAt)}
-                    </p>
-                  </Link>
-                ))}
+                {[...requests.filter((r) => abroadBoostMap.has(r.id)), ...requests.filter((r) => !abroadBoostMap.has(r.id))]
+                  .slice(0, 5)
+                  .map((r) => {
+                    const b = abroadBoostMap.get(r.id);
+                    return (
+                      <Link
+                        key={r.id}
+                        href={b ? `/abroad/requests/${r.id}?from_boost=${b.id}` : `/abroad/requests/${r.id}`}
+                        className="block rounded-2xl border border-surface-border bg-surface p-3 text-xs transition hover:border-brand-300"
+                      >
+                        {b && <BoostImpressionMarker boostId={b.id} placementSlug="request_from_abroad" />}
+                        <div className="flex items-start justify-between gap-2">
+                          <span className="font-bold text-ink">{r.productName}</span>
+                          <div className="flex shrink-0 items-center gap-1">
+                            {b && (
+                              <span className="rounded-full bg-ink px-2 py-0.5 text-[10px] font-bold uppercase text-white">
+                                Sponsored
+                              </span>
+                            )}
+                            <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-bold uppercase text-indigo-800">
+                              {r.purchaseCountry}
+                            </span>
+                          </div>
+                        </div>
+                        <p className="mt-1 text-ink-muted">
+                          Qty {r.quantity ?? 1} • Budget {formatNaira(r.maxBudgetNgn)} • {r.destinationCity}, {r.destinationState} • {formatRelativeTime(r.createdAt)}
+                        </p>
+                      </Link>
+                    );
+                  })}
               </div>
             )}
           </section>

@@ -3,6 +3,8 @@
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { Plane } from 'lucide-react';
+import type { AdCampaign, BoostRequest } from '@/lib/advertising';
+import { BoostImpressionMarker, SponsorBannerSlot } from '@/components/AdPlacementWidgets';
 import { ABROAD_ORIGIN_COUNTRIES, type AbroadOriginCountry } from '@/lib/abroad';
 import { formatNaira, formatRelativeTime } from '@/lib/format';
 import type { AbroadRequest } from '@/lib/server/domains/abroad';
@@ -11,6 +13,17 @@ export default function AbroadRequestsPage() {
   const [requests, setRequests] = useState<AbroadRequest[]>([]);
   const [featureEnabled, setFeatureEnabled] = useState(true);
   const [originFilter, setOriginFilter] = useState<'all' | AbroadOriginCountry>('all');
+  const [abroadAdBanner, setAbroadAdBanner] = useState<AdCampaign | null>(null);
+  const [abroadBoostMap, setAbroadBoostMap] = useState<Map<string, BoostRequest>>(new Map());
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const paramCountry = (params.get('country') || params.get('origin') || '').trim();
+    if ((ABROAD_ORIGIN_COUNTRIES as readonly string[]).includes(paramCountry)) {
+      setOriginFilter(paramCountry as AbroadOriginCountry);
+    }
+  }, []);
 
   useEffect(() => {
     const qs = originFilter !== 'all' ? `?origin=${encodeURIComponent(originFilter)}` : '';
@@ -20,6 +33,17 @@ export default function AbroadRequestsPage() {
         setFeatureEnabled(d.featureEnabled !== false);
         setRequests(d.requests ?? []);
       });
+    const adQs = new URLSearchParams({ surface: 'abroad' });
+    if (originFilter !== 'all') adQs.set('originCountry', originFilter);
+    fetch(`/api/advertising/placements?${adQs.toString()}`, { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((d) => {
+        if (!d) return;
+        setAbroadAdBanner(d.banners?.request_from_abroad?.[0] ?? null);
+        const list = (d.boosts?.abroadRequestBoosts ?? []) as BoostRequest[];
+        setAbroadBoostMap(new Map(list.map((b) => [b.targetId, b])));
+      })
+      .catch(() => {});
   }, [originFilter]);
 
   return (
@@ -74,39 +98,52 @@ export default function AbroadRequestsPage() {
         </div>
       )}
 
+      <SponsorBannerSlot campaign={abroadAdBanner} placementSlug="request_from_abroad" />
+
       {requests.length === 0 ? (
         <div className="rounded-3xl border border-dashed border-surface-border bg-white p-10 text-center text-sm text-ink-muted">
           No abroad product requests found for this origin filter.
         </div>
       ) : (
         <div className="space-y-3">
-          {requests.map((r) => (
-            <Link
-              key={r.id}
-              href={`/abroad/requests/${r.id}`}
-              className="block rounded-3xl border border-surface-border bg-white p-5 shadow-card transition hover:border-brand-300"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="rounded-full bg-brand-50 px-2.5 py-0.5 text-[11px] font-bold text-brand-800">
-                      {r.purchaseCountry} → Nigeria
-                    </span>
-                    <p className="font-display text-base font-bold text-ink">{r.productName}</p>
+          {[...requests.filter((r) => abroadBoostMap.has(r.id)), ...requests.filter((r) => !abroadBoostMap.has(r.id))].map(
+            (r) => {
+              const b = abroadBoostMap.get(r.id);
+              return (
+                <Link
+                  key={r.id}
+                  href={b ? `/abroad/requests/${r.id}?from_boost=${b.id}` : `/abroad/requests/${r.id}`}
+                  className="block rounded-3xl border border-surface-border bg-white p-5 shadow-card transition hover:border-brand-300"
+                >
+                  {b && <BoostImpressionMarker boostId={b.id} placementSlug="request_from_abroad" />}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {b && (
+                          <span className="rounded-full bg-ink px-2.5 py-0.5 text-[11px] font-bold uppercase text-white">
+                            Sponsored
+                          </span>
+                        )}
+                        <span className="rounded-full bg-brand-50 px-2.5 py-0.5 text-[11px] font-bold text-brand-800">
+                          {r.purchaseCountry} → Nigeria
+                        </span>
+                        <p className="font-display text-base font-bold text-ink">{r.productName}</p>
+                      </div>
+                      <p className="mt-1 text-xs text-ink-muted">
+                        {r.brand} {r.model} • Qty: {r.quantity ?? 1} • Max Budget: {formatNaira(r.maxBudgetNgn)} • Deliver to {r.destinationCity}, {r.destinationState}
+                      </p>
+                    </div>
+                    <div className="text-right text-xs">
+                      <span className="rounded-full bg-indigo-50 px-2.5 py-0.5 font-bold uppercase text-indigo-800">
+                        {r.status}
+                      </span>
+                      <p className="mt-1 text-ink-subtle">{formatRelativeTime(r.createdAt)}</p>
+                    </div>
                   </div>
-                  <p className="mt-1 text-xs text-ink-muted">
-                    {r.brand} {r.model} • Qty: {r.quantity ?? 1} • Max Budget: {formatNaira(r.maxBudgetNgn)} • Deliver to {r.destinationCity}, {r.destinationState}
-                  </p>
-                </div>
-                <div className="text-right text-xs">
-                  <span className="rounded-full bg-indigo-50 px-2.5 py-0.5 font-bold uppercase text-indigo-800">
-                    {r.status}
-                  </span>
-                  <p className="mt-1 text-ink-subtle">{formatRelativeTime(r.createdAt)}</p>
-                </div>
-              </div>
-            </Link>
-          ))}
+                </Link>
+              );
+            }
+          )}
         </div>
       )}
     </div>

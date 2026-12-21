@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { AppError } from '@/lib/server/errors';
+import { verifyStripeWebhookSignature } from './stripe';
 
 export type PaymentOrderStatus =
   | 'CREATED'
@@ -104,6 +105,34 @@ export const SandboxMockPaymentProvider: ProtectedPaymentProvider = {
   triggerPayout(input) {
     return {
       providerPayoutRef: `sbx_pay_${input.orderId}_${crypto.randomBytes(3).toString('hex')}`,
+      status: 'QUEUED_WITH_PROVIDER',
+    };
+  },
+};
+
+export const StripePaymentProvider: ProtectedPaymentProvider = {
+  name: 'stripe',
+
+  initializeOrder(input) {
+    return {
+      providerName: 'stripe',
+      providerOrderRef: `stripe_ord_${input.orderId}`,
+      checkoutHintUrl: '/account',
+      status: 'AWAITING_PAYMENT',
+    };
+  },
+
+  signSandboxPayload() {
+    throw new AppError('Stripe payloads must be signed by Stripe webhook secrets.', 400);
+  },
+
+  verifyWebhookSignature(rawBody, signatureHeader) {
+    return verifyStripeWebhookSignature(rawBody, signatureHeader);
+  },
+
+  triggerPayout(input) {
+    return {
+      providerPayoutRef: `stripe_po_${input.orderId}_${crypto.randomBytes(3).toString('hex')}`,
       status: 'QUEUED_WITH_PROVIDER',
     };
   },

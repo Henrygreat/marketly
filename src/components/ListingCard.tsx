@@ -3,16 +3,24 @@
 import Link from 'next/link';
 import { Bookmark, MapPin, ShieldCheck, Star } from 'lucide-react';
 import { useState } from 'react';
+import type { AdPlacementSlug } from '@/lib/advertising';
 import { CONDITION_LABELS } from '@/lib/categories';
 import { formatNaira, formatRelativeTime } from '@/lib/format';
 import type { ListingWithSeller } from '@/lib/types';
+import { BoostImpressionMarker } from './AdPlacementWidgets';
 
 export function ListingCard({
   listing,
   onSaveChanged,
+  boostId,
+  placementSlug = 'category_search_results',
+  forceSponsored = false,
 }: {
   listing: ListingWithSeller;
   onSaveChanged?: (listingId: string, saved: boolean) => void;
+  boostId?: string;
+  placementSlug?: AdPlacementSlug;
+  forceSponsored?: boolean;
 }) {
   const [saved, setSaved] = useState(Boolean(listing.isSaved));
   const [saving, setSaving] = useState(false);
@@ -23,8 +31,10 @@ export function ListingCard({
     listing.seller.phoneVerified ||
     listing.seller.idVerified;
   const showSponsored =
-    listing.isPromoted &&
-    (!listing.promotedUntil || new Date(listing.promotedUntil).getTime() > Date.now());
+    forceSponsored ||
+    Boolean(boostId) ||
+    (listing.isPromoted &&
+      (!listing.promotedUntil || new Date(listing.promotedUntil).getTime() > Date.now()));
 
   async function handleToggleSave(e: React.MouseEvent) {
     e.preventDefault();
@@ -47,9 +57,14 @@ export function ListingCard({
     }
   }
 
+  const href = boostId
+    ? `/listings/${listing.id}?from_boost=${encodeURIComponent(boostId)}`
+    : `/listings/${listing.id}`;
+
   return (
     <article className="group relative flex flex-col overflow-hidden rounded-2xl border border-surface-border bg-white shadow-card transition hover:-translate-y-0.5 hover:shadow-elevated">
-      <Link href={`/listings/${listing.id}`} className="flex flex-1 flex-col">
+      {boostId && <BoostImpressionMarker boostId={boostId} placementSlug={placementSlug} />}
+      <Link href={href} className="flex flex-1 flex-col">
         <div className="relative aspect-[4/3] w-full overflow-hidden bg-surface-muted">
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img

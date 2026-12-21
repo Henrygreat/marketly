@@ -1,10 +1,12 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
-import { ArrowLeft, ShieldCheck } from 'lucide-react';
+import { ArrowLeft, Share2, ShieldCheck, Sparkles } from 'lucide-react';
 import { useAuth } from '@/components/AuthProvider';
+import { BoostPostModal } from '@/components/BoostPostModal';
+import { SharedVisitTracker, ShareSheetModal } from '@/components/ShareSheetModal';
 import { ABROAD_CUSTOMS_DISCLAIMER } from '@/lib/abroad';
 import { formatNaira, formatRelativeTime } from '@/lib/format';
 import type {
@@ -30,6 +32,26 @@ export default function AbroadRequestDetailPage() {
   const [shippingFee, setShippingFee] = useState('55000');
   const [customsEst, setCustomsEst] = useState('40000');
   const [deliveryEst, setDeliveryEst] = useState('7–12 business days');
+  const [showShareModal, setShowShareModal] = useState(false);
+  const [showBoostModal, setShowBoostModal] = useState(false);
+  const [fromBoostId, setFromBoostId] = useState<string | null>(null);
+  const boostOpenSentRef = useRef(false);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const bid = new URLSearchParams(window.location.search).get('from_boost');
+    if (bid) {
+      setFromBoostId(bid);
+      if (!boostOpenSentRef.current) {
+        boostOpenSentRef.current = true;
+        fetch('/api/advertising/track', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ eventKind: 'BOOST_OPEN', entityType: 'BOOST', entityId: bid }),
+        }).catch(() => {});
+      }
+    }
+  }, []);
 
   const load = useCallback(async () => {
     const res = await fetch(`/api/abroad/requests/${params.id}`, { cache: 'no-store' });
@@ -69,6 +91,13 @@ export default function AbroadRequestDetailPage() {
       return;
     }
       setNotice(`Itemised ${request?.purchaseCountry || 'Abroad'}-to-Nigeria quote submitted.`);
+    if (fromBoostId) {
+      fetch('/api/advertising/track', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ eventKind: 'BOOST_ENQUIRY', entityType: 'BOOST', entityId: fromBoostId }),
+      }).catch(() => {});
+    }
     await load();
   }
 
@@ -132,6 +161,26 @@ export default function AbroadRequestDetailPage() {
             )}
           </div>
           <span className="rounded-full bg-ink px-3 py-1 text-xs font-bold text-white">{request.status}</span>
+        </div>
+        <div className="mt-3 flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={() => setShowShareModal(true)}
+            className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-surface-border bg-surface px-3.5 text-xs font-semibold text-ink hover:bg-surface-muted"
+          >
+            <Share2 className="h-3.5 w-3.5" />
+            Share
+          </button>
+          {user?.id === request.buyerId && ['OPEN', 'QUOTING'].includes(request.status) && (
+            <button
+              type="button"
+              onClick={() => setShowBoostModal(true)}
+              className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-accent-200 bg-accent-50 px-3.5 text-xs font-semibold text-accent-800 hover:bg-accent-100"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              Boost this request
+            </button>
+          )}
         </div>
         {request.photos && request.photos.length > 0 && (
           <div className="mt-3 flex flex-wrap gap-2">
@@ -250,6 +299,32 @@ export default function AbroadRequestDetailPage() {
           </div>
         </section>
       )}
+      <SharedVisitTracker entityType="ABROAD_REQUEST" entityId={request.id} />
+
+      <ShareSheetModal
+        open={showShareModal}
+        onClose={() => setShowShareModal(false)}
+        entityType="ABROAD_REQUEST"
+        entityId={request.id}
+        title={request.productName}
+        priceText={`Budget ${formatNaira(request.maxBudgetNgn)}`}
+        locationText={`${request.purchaseCountry} → ${request.destinationCity}, ${request.destinationState}`}
+        imageUrl={request.photos?.[0]}
+        shareUrl={
+          typeof window !== 'undefined'
+            ? `${window.location.origin}/abroad/requests/${request.id}`
+            : `/abroad/requests/${request.id}`
+        }
+        kindLabel={`${request.purchaseCountry} Sourcing`}
+      />
+
+      <BoostPostModal
+        open={showBoostModal}
+        onClose={() => setShowBoostModal(false)}
+        targetType="ABROAD_REQUEST"
+        targetId={request.id}
+        targetTitle={request.productName}
+      />
     </div>
   );
 }

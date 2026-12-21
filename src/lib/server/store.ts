@@ -32,6 +32,8 @@ import type {
   VerificationBadgeType,
 } from '@/lib/types';
 import { maskEmail, maskPhone } from '@/lib/privacy';
+import { sameOptionalTimestamp } from '@/lib/advertising';
+import { syncLocalBoostsOnTargetChange } from './boost-sync';
 import {
   canActOnTargetRole,
   getPermissionsForRole,
@@ -1232,11 +1234,15 @@ export const localStore = {
     if (updates.photos !== undefined) {
       listing.photos = updates.photos.map((p, idx) => ({ ...p, order: idx }));
     }
-    if (updates.status !== undefined) {
+    if (updates.status !== undefined || updates.priceNgn !== undefined || updates.category !== undefined) {
       if (updates.status === 'removed' && !hasPermission(user.role, 'listings.moderate')) {
         throw new AppError('Only moderators can mark a listing as removed.', 403);
       }
-      if (updates.status === 'active' && oldStatus !== 'active') {
+      const nextRequested = updates.status ?? listing.status;
+      if (
+        nextRequested === 'active' &&
+        (oldStatus !== 'active' || updates.priceNgn !== undefined || updates.category !== undefined)
+      ) {
         const { resolvedStatus, moderationNote } = evaluateListingPublishGuard({
           category: listing.category,
           priceNgn: listing.priceNgn,
@@ -1249,7 +1255,7 @@ export const localStore = {
         });
         listing.status = resolvedStatus;
         listing.moderationNote = moderationNote;
-      } else {
+      } else if (updates.status !== undefined) {
         listing.status = updates.status;
       }
     }
@@ -1260,7 +1266,8 @@ export const localStore = {
     const wantsPromotedChange =
       updates.isPromoted !== undefined && updates.isPromoted !== listing.isPromoted;
     const wantsPromotedUntilChange =
-      updates.promotedUntil !== undefined && updates.promotedUntil !== listing.promotedUntil;
+      updates.promotedUntil !== undefined &&
+      !sameOptionalTimestamp(updates.promotedUntil, listing.promotedUntil);
 
     if (
       (wantsPromotedChange || wantsPromotedUntilChange) &&
@@ -1279,6 +1286,26 @@ export const localStore = {
     }
 
     listing.updatedAt = new Date().toISOString();
+    if (listing.status === 'pending_review') {
+      syncLocalBoostsOnTargetChange(
+        db,
+        'LISTING',
+        listing.id,
+        'PAUSE_REVIEW',
+        'Paused while edited post awaits moderator review.'
+      );
+    } else if (listing.status === 'sold' || listing.status === 'removed') {
+      syncLocalBoostsOnTargetChange(
+        db,
+        'LISTING',
+        listing.id,
+        'STOP_TERMINAL',
+        `Stopped because listing was marked ${listing.status}.`
+      );
+    } else if (oldStatus === 'pending_review' && listing.status === 'active') {
+      syncLocalBoostsOnTargetChange(db, 'LISTING', listing.id, 'RESUME_ACTIVE');
+    }
+
     if (oldStatus !== 'active' && listing.status === 'active') {
       listing.renewedAt = listing.updatedAt;
       triggerSavedSearchAlertsForListing(db, listing);
@@ -2080,6 +2107,11 @@ export const localStore = {
         listing.moderationNote = null;
       }
       listing.updatedAt = now;
+      if (listing.status === 'removed') {
+        syncLocalBoostsOnTargetChange(db, 'LISTING', listing.id, 'STOP_TERMINAL', input.reason);
+      } else if (listing.status === 'active') {
+        syncLocalBoostsOnTargetChange(db, 'LISTING', listing.id, 'RESUME_ACTIVE');
+      }
       if (oldStatus !== 'active' && listing.status === 'active') {
         listing.renewedAt = now;
         triggerSavedSearchAlertsForListing(db, listing);
@@ -2193,6 +2225,16 @@ export const localStore = {
       targetUser.suspensionReason = input.action === 'suspend_account' ? input.reason : null;
       if (targetUser.isSuspended) {
         targetUser.tokenVersion = Number(targetUser.tokenVersion ?? 1) + 1;
+        for (const l of db.listings) {
+          if (l.sellerId === targetUser.id) {
+            syncLocalBoostsOnTargetChange(db, 'LISTING', l.id, 'STOP_TERMINAL', 'Seller account suspended.');
+          }
+        }
+        for (const br of db.buyerRequests) {
+          if (br.buyerId === targetUser.id) {
+            syncLocalBoostsOnTargetChange(db, 'BUYER_REQUEST', br.id, 'STOP_TERMINAL', 'Account suspended.');
+          }
+        }
       }
     }
 
@@ -2445,6 +2487,11 @@ export const localStore = {
       throw new AppError('You can only update your own buyer requests.', 403);
     }
     req.status = status;
+    if (status === 'fulfilled' || status === 'closed') {
+      syncLocalBoostsOnTargetChange(db, 'BUYER_REQUEST', req.id, 'STOP_TERMINAL', `Buyer request marked ${status}.`);
+    } else if (status === 'open') {
+      syncLocalBoostsOnTargetChange(db, 'BUYER_REQUEST', req.id, 'RESUME_ACTIVE');
+    }
     saveDb(db);
     return req;
   },

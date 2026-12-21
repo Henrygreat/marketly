@@ -10,30 +10,36 @@ import { handleApiError } from '@/lib/server/http';
 const UPLOAD_DIR =
   process.env.UPLOAD_DIR || path.join(process.cwd(), '.local-data', 'uploads');
 
-const ALLOWED_MIME: Record<string, string> = {
-  'image/jpeg': 'jpg',
-  'image/png': 'png',
-  'image/webp': 'webp',
-  'image/svg+xml': 'svg',
+const ALLOWED_MIME: Record<string, { ext: string; maxBytes: number }> = {
+  'image/jpeg': { ext: 'jpg', maxBytes: 5 * 1024 * 1024 },
+  'image/png': { ext: 'png', maxBytes: 5 * 1024 * 1024 },
+  'image/webp': { ext: 'webp', maxBytes: 5 * 1024 * 1024 },
+  'image/svg+xml': { ext: 'svg', maxBytes: 5 * 1024 * 1024 },
+  'video/mp4': { ext: 'mp4', maxBytes: 25 * 1024 * 1024 },
+  'video/webm': { ext: 'webm', maxBytes: 25 * 1024 * 1024 },
 };
 
 export async function POST(req: NextRequest) {
   try {
     const userId = await getCurrentUserId(req);
-    if (!userId) throw new AppError('Sign in required to upload photos.', 401);
+    if (!userId) throw new AppError('Sign in required to upload media.', 401);
 
     const formData = await req.formData();
     const file = formData.get('file');
     if (!(file instanceof Blob)) {
-      throw new AppError('Missing image file.', 400);
+      throw new AppError('Missing media file.', 400);
     }
-    if (file.size > 5 * 1024 * 1024) {
-      throw new AppError('Photo size must be 5MB or less for fast mobile loading.', 400);
+    const spec = ALLOWED_MIME[file.type];
+    if (!spec) {
+      throw new AppError('Supported formats: JPG, PNG, WebP, SVG, MP4, or WebM.', 400);
     }
-    const ext = ALLOWED_MIME[file.type];
-    if (!ext) {
-      throw new AppError('Supported formats: JPG, PNG, WebP, or SVG.', 400);
+    if (file.size > spec.maxBytes) {
+      throw new AppError(
+        `File exceeds limit (${Math.round(spec.maxBytes / (1024 * 1024))}MB max).`,
+        400
+      );
     }
+    const ext = spec.ext;
 
     const bytes = Buffer.from(await file.arrayBuffer());
     const originalName = typeof (file as File).name === 'string' ? (file as File).name : `upload.${ext}`;

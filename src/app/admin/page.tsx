@@ -28,11 +28,13 @@ import type {
 import { useAuth } from '@/components/AuthProvider';
 import { AdminDomainOperations } from '@/components/AdminDomainOperations';
 import { AdminTeamPanel } from '@/components/AdminTeamPanel';
+import { AdminAdvertisingPanel } from '@/components/AdminAdvertisingPanel';
 
 type AdminTabId =
   | 'overview'
   | 'verification'
   | 'listings'
+  | 'advertising'
   | 'services'
   | 'jobs'
   | 'logistics'
@@ -50,6 +52,7 @@ const ADMIN_TABS: Array<{ id: AdminTabId | 'users_link'; label: string; href?: s
   { id: 'users_link', label: 'Users', href: '/admin/users' },
   { id: 'verification', label: 'Verification' },
   { id: 'listings', label: 'Product Listings' },
+  { id: 'advertising', label: 'Advertising', perm: 'promotions.manage' },
   { id: 'services', label: 'Services' },
   { id: 'jobs', label: 'Jobs' },
   { id: 'logistics', label: 'Logistics Partners' },
@@ -806,6 +809,11 @@ export default function AdminModerationPage() {
           permissions={permissions}
           reasonNote={reasonNote}
         />
+      )}
+
+      {/* Advertising, Placements, Campaigns & Boost Packages */}
+      {activeTab === 'advertising' && (can('promotions.manage') || can('settings.manage')) && (
+        <AdminAdvertisingPanel />
       )}
 
       {/* Team & Permissions (Super Admin role management & settings consolidated inside Admin) */}

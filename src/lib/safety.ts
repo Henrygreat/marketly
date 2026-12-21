@@ -92,7 +92,52 @@ export function validateUploadedBinary(
     return;
   }
 
+  if (declaredMime === 'video/mp4') {
+    if (bytes.length > 25 * 1024 * 1024) {
+      throw new AppError('Video exceeds 25MB limit.', 400);
+    }
+    // ISO Base Media File Format: box type "ftyp" at byte offset 4..8
+    if (bytes.length < 12 || bytes.subarray(4, 8).toString('ascii') !== 'ftyp') {
+      throw new AppError('Invalid MP4 video file signature.', 400);
+    }
+    return;
+  }
+
+  if (declaredMime === 'video/webm') {
+    if (bytes.length > 25 * 1024 * 1024) {
+      throw new AppError('Video exceeds 25MB limit.', 400);
+    }
+    // EBML header magic 0x1A45DFA3
+    if (bytes.length < 4 || bytes.subarray(0, 4).toString('hex') !== '1a45dfa3') {
+      throw new AppError('Invalid WebM video file signature.', 400);
+    }
+    return;
+  }
+
   throw new AppError('Unsupported file MIME type.', 400);
+}
+
+export function sanitizeDestinationUrl(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    throw new AppError('Destination URL is required.', 400);
+  }
+  if (trimmed.startsWith('/')) {
+    if (trimmed.startsWith('//')) {
+      throw new AppError('Protocol-relative destination URLs are not allowed.', 400);
+    }
+    return trimmed;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new AppError('Destination URL must be an https://, http://, or relative path URL.', 400);
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    throw new AppError('Destination URL must use https://, http://, or a relative path.', 400);
+  }
+  return parsed.toString();
 }
 
 export function matchScoreProviderToJob(

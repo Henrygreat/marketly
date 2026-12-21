@@ -33,6 +33,8 @@ import type {
   VerificationBadgeType,
 } from '@/lib/types';
 import { maskEmail, maskPhone } from '@/lib/privacy';
+import { sameOptionalTimestamp } from '@/lib/advertising';
+import { syncPostgresBoostsOnTargetChange } from './boost-sync';
 import { buildVirtualContextListing } from './store';
 import {
   canActOnTargetRole,
@@ -1762,7 +1764,8 @@ export const postgresStore = {
     const wantsPromotedChange =
       updates.isPromoted !== undefined && updates.isPromoted !== current.isPromoted;
     const wantsPromotedUntilChange =
-      updates.promotedUntil !== undefined && updates.promotedUntil !== current.promotedUntil;
+      updates.promotedUntil !== undefined &&
+      !sameOptionalTimestamp(updates.promotedUntil, current.promotedUntil);
 
     if ((wantsPromotedChange || wantsPromotedUntilChange) && !canPromote) {
       throw new AppError('Sponsored placements require promotion management permission.', 403);
@@ -1785,7 +1788,10 @@ export const postgresStore = {
 
     let nextStatus = updates.status ?? current.status;
     let nextModNote = current.moderationNote ?? null;
-    if (updates.status === 'active' && current.status !== 'active') {
+    if (
+      nextStatus === 'active' &&
+      (current.status !== 'active' || updates.priceNgn !== undefined || updates.category !== undefined)
+    ) {
       const evaluated = evaluateListingPublishGuard({
         category: updates.category ?? current.category,
         priceNgn: nextPrice,
@@ -1866,6 +1872,29 @@ export const postgresStore = {
     );
 
     const updated = mapListing(rows[0]);
+    if (updated.status === 'pending_review') {
+      await syncPostgresBoostsOnTargetChange(
+        pool,
+        'LISTING',
+        updated.id,
+        'PAUSE_REVIEW',
+        'Paused while edited post awaits moderator review.'
+      );
+      updated.isPromoted = false;
+    } else if (updated.status === 'sold' || updated.status === 'removed') {
+      await syncPostgresBoostsOnTargetChange(
+        pool,
+        'LISTING',
+        updated.id,
+        'STOP_TERMINAL',
+        `Stopped because listing was marked ${updated.status}.`
+      );
+      updated.isPromoted = false;
+      updated.promotedUntil = null;
+    } else if (current.status === 'pending_review' && updated.status === 'active') {
+      await syncPostgresBoostsOnTargetChange(pool, 'LISTING', updated.id, 'RESUME_ACTIVE');
+    }
+
     if (updates.priceNgn !== undefined && nextPrice < current.priceNgn && current.status === 'active') {
       await triggerPriceDropAlerts(pool, updated, current.priceNgn, nextPrice);
     }
@@ -2743,7 +2772,10 @@ export const postgresStore = {
         [input.targetListingId, nextStatus, input.action === 'approve_listing', nextStatus]
       );
       if (res.rowCount === 0) throw new AppError('Target listing not found.', 404);
-      if (nextStatus === 'active') {
+      if (nextStatus === 'removed') {
+        await syncPostgresBoostsOnTargetChange(pool, 'LISTING', input.targetListingId, 'STOP_TERMINAL', input.reason);
+      } else if (nextStatus === 'active') {
+        await syncPostgresBoostsOnTargetChange(pool, 'LISTING', input.targetListingId, 'RESUME_ACTIVE');
         await triggerSavedSearchAlerts(pool, mapListing(res.rows[0]));
       }
     }
@@ -3236,6 +3268,17 @@ export const postgresStore = {
       'update public.buyer_requests set status = $2 where id = $1 returning *',
       [requestId, status]
     );
+    if (status === 'fulfilled' || status === 'closed') {
+      await syncPostgresBoostsOnTargetChange(
+        pool,
+        'BUYER_REQUEST',
+        requestId,
+        'STOP_TERMINAL',
+        `Buyer request marked ${status}.`
+      );
+    } else if (status === 'open') {
+      await syncPostgresBoostsOnTargetChange(pool, 'BUYER_REQUEST', requestId, 'RESUME_ACTIVE');
+    }
     const r = updated.rows[0];
     return {
       id: r.id,

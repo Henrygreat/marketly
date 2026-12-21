@@ -30,6 +30,8 @@ import type {
   ModerationAppeal,
 } from '@/lib/types';
 import { useAuth } from '@/components/AuthProvider';
+import { BoostPostModal } from '@/components/BoostPostModal';
+import { OwnerBoostPanel } from '@/components/OwnerBoostPanel';
 import { VerificationBadges } from '@/components/VerificationBadges';
 
 export default function AccountPage() {
@@ -82,6 +84,8 @@ export default function AccountPage() {
     'individual'
   );
   const [profileMsg, setProfileMsg] = useState<string | null>(null);
+  const [boostTarget, setBoostTarget] = useState<{ id: string; title: string } | null>(null);
+  const [boostRefreshKey, setBoostRefreshKey] = useState(0);
 
   // Appeals form
   const [appealReason, setAppealReason] = useState('Account suspension or listing hold review');
@@ -917,6 +921,9 @@ export default function AccountPage() {
         </div>
       </section>
 
+      {/* Owner Paid Boosts & Performance */}
+      <OwnerBoostPanel refreshKey={boostRefreshKey} />
+
       {/* Seller Listings Dashboard */}
       <section className="space-y-4 rounded-3xl border border-surface-border bg-white p-5 shadow-card sm:p-6">
         <div className="flex items-center justify-between">
@@ -1027,6 +1034,13 @@ export default function AccountPage() {
 
                   {item.status === 'active' && (
                     <>
+                      <button
+                        type="button"
+                        onClick={() => setBoostTarget({ id: item.id, title: item.title })}
+                        className="inline-flex h-9 items-center gap-1 rounded-xl border border-accent-200 bg-accent-50 px-3 text-xs font-semibold text-accent-800 hover:bg-accent-100"
+                      >
+                        Boost this listing
+                      </button>
                       <button
                         type="button"
                         onClick={() => handleListingUpdate(item.id, { renew: true })}
@@ -1536,6 +1550,16 @@ export default function AccountPage() {
           )}
         </section>
       </div>
+      {boostTarget && (
+        <BoostPostModal
+          open={Boolean(boostTarget)}
+          onClose={() => setBoostTarget(null)}
+          targetType="LISTING"
+          targetId={boostTarget.id}
+          targetTitle={boostTarget.title}
+          onSubmitted={() => setBoostRefreshKey((k) => k + 1)}
+        />
+      )}
     </div>
   );
 }

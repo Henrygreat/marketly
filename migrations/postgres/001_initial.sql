@@ -335,6 +335,7 @@ alter table public.moderation_audit_logs add constraint moderation_audit_logs_ac
   'external_verify', 'external_revoke', 'verification_reviewed',
   'verification_badge_granted', 'verification_badge_revoked',
   'job_moderated', 'logistics_partner_verified', 'dispute_resolved', 'payment_reconciled', 'abroad_moderated',
+  'campaign_managed', 'placement_updated', 'boost_reviewed', 'boost_package_updated',
   'resolve_appeal', 'role_changed', 'settings_updated', 'security_admin_recovery'
 ));
 
