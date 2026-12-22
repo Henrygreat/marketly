@@ -4,11 +4,11 @@ import { handleApiError } from '@/lib/server/http';
 import { getStore } from '@/lib/server/repository';
 
 export async function POST(
-  _req: NextRequest,
+  req: NextRequest,
   { params }: { params: { id: string } }
 ) {
   try {
-    const userId = await getCurrentUserId();
+    const userId = await getCurrentUserId(req);
     const result = await getStore().toggleSavedListing(userId, params.id);
     return NextResponse.json(result);
   } catch (err) {

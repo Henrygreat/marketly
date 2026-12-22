@@ -20,10 +20,10 @@ const createSavedSearchSchema = z.object({
   notifyInApp: z.boolean().default(true),
 });
 
-export async function GET() {
+export async function GET(req: NextRequest) {
   try {
     const store = getStore();
-    const userId = await getCurrentUserId();
+    const userId = await getCurrentUserId(req);
     const savedListings = await store.getSavedListings(userId);
     const { savedSearches, alerts } = await store.getSavedSearchesAndAlerts(userId);
     return NextResponse.json({ savedListings, savedSearches, alerts });
@@ -34,7 +34,7 @@ export async function GET() {
 
 export async function POST(req: NextRequest) {
   try {
-    const userId = await getCurrentUserId();
+    const userId = await getCurrentUserId(req);
     const body = await req.json();
     const parsed = createSavedSearchSchema.parse(body);
     const savedSearch = await getStore().createSavedSearch(userId, parsed);
@@ -46,7 +46,7 @@ export async function POST(req: NextRequest) {
 
 export async function PATCH(req: NextRequest) {
   try {
-    const userId = await getCurrentUserId();
+    const userId = await getCurrentUserId(req);
     const body = (await req.json()) as { alertId?: string };
     await getStore().markAlertRead(userId, body.alertId || 'all');
     return NextResponse.json({ ok: true });
@@ -57,7 +57,7 @@ export async function PATCH(req: NextRequest) {
 
 export async function DELETE(req: NextRequest) {
   try {
-    const userId = await getCurrentUserId();
+    const userId = await getCurrentUserId(req);
     const id = new URL(req.url).searchParams.get('id') || '';
     await getStore().deleteSavedSearch(userId, id);
     return NextResponse.json({ ok: true });

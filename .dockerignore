@@ -1,6 +1,7 @@
 .git/
 .next/
 node_modules/
+apps/
 .local-data/
 .env
 .env.local

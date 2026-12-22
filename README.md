@@ -94,6 +94,16 @@ Then unset `NEW_ADMIN_PASSWORD`, rotate `MARKETLY_SESSION_SECRET` (and `MARKETLY
 ### Option B: Docker Compose Stack
 Use the included `docker-compose.yml` (`postgres:16-alpine` + `web` + `marketly_pg_data` + `marketly_uploads` volumes).
 
+## Android Mobile App (`apps/mobile`)
+
+The Expo / React Native / TypeScript Android app lives in [`apps/mobile`](apps/mobile) and connects exclusively over HTTPS APIs (`Authorization: Bearer` tokens stored via `expo-secure-store`) to the shared Next.js + PostgreSQL backend:
+
+- **Android Package ID:** `com.marketly.nigeria`
+- **EAS Profiles (`apps/mobile/eas.json`):**
+  - `preview` (Staging APK): points `EXPO_PUBLIC_API_URL` to your staging Coolify backend (`https://staging.marketly.encif.com`)
+  - `production` (Play Store `.aab`): points `EXPO_PUBLIC_API_URL` to your live Coolify backend (`https://marketly.encif.com`)
+- See [`apps/mobile/README.md`](apps/mobile/README.md) for local testing, bundling, and EAS build instructions.
+
 ## Verification Commands
 
 ```bash

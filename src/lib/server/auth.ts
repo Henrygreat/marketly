@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { cookies } from 'next/headers';
+import { cookies, headers } from 'next/headers';
 import { getSessionSecret, hashCode, hashPassword, verifyPassword } from './password';
 import { getStore } from './repository';
 
@@ -60,17 +60,25 @@ export function verifySessionToken(token: string | undefined): SessionPayload | 
 
 export function setLocalSessionCookie(userId: string, claims: SessionClaims = {}): void {
   const token = signSessionToken(userId, claims);
-  cookies().set(SESSION_COOKIE_NAME, token, {
-    httpOnly: true,
-    sameSite: 'lax',
-    secure: process.env.NODE_ENV === 'production',
-    path: '/',
-    maxAge: 60 * 60 * 24 * 14,
-  });
+  try {
+    cookies().set(SESSION_COOKIE_NAME, token, {
+      httpOnly: true,
+      sameSite: 'lax',
+      secure: process.env.NODE_ENV === 'production',
+      path: '/',
+      maxAge: 60 * 60 * 24 * 14,
+    });
+  } catch {
+    // Outside Next.js request AsyncLocalStorage (e.g. mobile/direct handler tests); Bearer token still returned.
+  }
 }
 
 export function clearLocalSessionCookie(): void {
-  cookies().delete(SESSION_COOKIE_NAME);
+  try {
+    cookies().delete(SESSION_COOKIE_NAME);
+  } catch {
+    // Outside Next.js request AsyncLocalStorage.
+  }
 }
 
 function readCookieFromRequest(req: Request | undefined, name: string): string | undefined {
@@ -93,16 +101,34 @@ function readCookieFromRequest(req: Request | undefined, name: string): string |
   return undefined;
 }
 
-export async function getCurrentUserId(req?: Request): Promise<string | null> {
-  let cookieValue = readCookieFromRequest(req, SESSION_COOKIE_NAME);
-  if (!cookieValue) {
+function readBearerFromRequest(req: Request | undefined): string | undefined {
+  let authHeader = req?.headers.get('authorization');
+  if (!authHeader) {
     try {
-      cookieValue = cookies().get(SESSION_COOKIE_NAME)?.value;
+      authHeader = headers().get('authorization');
     } catch {
-      cookieValue = undefined;
+      authHeader = null;
     }
   }
-  const verified = verifySessionToken(cookieValue);
+  if (!authHeader) return undefined;
+  const match = /^Bearer\s+(.+)$/i.exec(authHeader.trim());
+  return match?.[1]?.trim() || undefined;
+}
+
+export async function getCurrentUserId(req?: Request): Promise<string | null> {
+  // Prefer explicit Authorization: Bearer token (Android/mobile clients) before falling back to browser cookie.
+  let rawToken = readBearerFromRequest(req);
+  if (!rawToken) {
+    rawToken = readCookieFromRequest(req, SESSION_COOKIE_NAME);
+  }
+  if (!rawToken) {
+    try {
+      rawToken = cookies().get(SESSION_COOKIE_NAME)?.value;
+    } catch {
+      rawToken = undefined;
+    }
+  }
+  const verified = verifySessionToken(rawToken);
   if (!verified) return null;
 
   const isValidInStore = await getStore().validateSessionClaims(
