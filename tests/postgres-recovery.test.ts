@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { PGlite } from '@electric-sql/pglite';
@@ -546,4 +547,103 @@ describe('Real PostgreSQL Admin Recovery CLI & Transaction Integration', () => {
       seller.id
     );
   }, 15_000);
+
+  it('executes npm run admin:bootstrap inside a standalone container layout without tsx or .ts scripts against real PostgreSQL', async () => {
+    const tmpApp = fs.mkdtempSync(path.join(os.tmpdir(), 'marketly-container-boot-'));
+    try {
+      fs.mkdirSync(path.join(tmpApp, 'scripts'), { recursive: true });
+      fs.mkdirSync(path.join(tmpApp, 'dist-scripts'), { recursive: true });
+      fs.mkdirSync(path.join(tmpApp, 'node_modules'), { recursive: true });
+
+      const rootPkg = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'package.json'), 'utf8'));
+      fs.writeFileSync(
+        path.join(tmpApp, 'package.json'),
+        JSON.stringify({ name: rootPkg.name, version: rootPkg.version, scripts: rootPkg.scripts }, null, 2)
+      );
+      fs.copyFileSync(
+        path.join(process.cwd(), 'scripts', 'bootstrap-admin.cjs'),
+        path.join(tmpApp, 'scripts', 'bootstrap-admin.cjs')
+      );
+
+      // Link only pg runtime dependencies (deliberately NO tsx or bootstrap-admin.ts)
+      const rootNm = path.join(process.cwd(), 'node_modules');
+      for (const entry of fs.readdirSync(rootNm)) {
+        if (entry === 'pg' || entry.startsWith('pg-') || entry === 'pgpass' || entry === 'postgres-array' || entry === 'postgres-bytea' || entry === 'postgres-date' || entry === 'postgres-interval' || entry === 'split2' || entry === 'xtend') {
+          fs.symlinkSync(
+            path.join(rootNm, entry),
+            path.join(tmpApp, 'node_modules', entry),
+            process.platform === 'win32' ? 'junction' : 'dir'
+          );
+        }
+      }
+
+      const esbuildBin = path.join(
+        rootNm,
+        '.bin',
+        process.platform === 'win32' ? 'esbuild.cmd' : 'esbuild'
+      );
+      await execFileAsync(
+        esbuildBin,
+        [
+          path.join(process.cwd(), 'scripts', 'bootstrap-admin.ts'),
+          '--bundle',
+          '--platform=node',
+          '--format=cjs',
+          '--external:pg',
+          `--outfile=${path.join(tmpApp, 'dist-scripts', 'bootstrap-admin.cjs')}`,
+        ],
+        { cwd: process.cwd(), shell: process.platform === 'win32' }
+      );
+
+      const adminEmail = 'staging.ops@marketly.ng';
+      const adminPass = `StageAdmin-${crypto.randomBytes(8).toString('hex')}!9`;
+      const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+
+      const firstRun = await execFileAsync(npmCmd, ['run', 'admin:bootstrap'], {
+        cwd: tmpApp,
+        shell: process.platform === 'win32',
+        env: {
+          ...process.env,
+          NODE_ENV: 'production',
+          DATABASE_URL: connectionString,
+          DATABASE_SSL: 'false',
+          MARKETLY_BACKEND: 'auto',
+          ADMIN_EMAIL: adminEmail,
+          ADMIN_PASSWORD: adminPass,
+          ADMIN_NAME: 'Staging Operations Admin',
+        },
+      });
+      expect(firstRun.stdout).toContain(`Administrator created in PostgreSQL for ${adminEmail}`);
+
+      const dbUser = await pool.query<{ email: string; role: string; password_hash: string }>(
+        'select email, role, password_hash from public.profiles where email = $1',
+        [adminEmail]
+      );
+      expect(dbUser.rows[0]?.role).toBe('SUPER_ADMIN');
+      expect(verifyPassword(adminPass, dbUser.rows[0].password_hash)).toBe(true);
+
+      const lockRow = await pool.query<{ value: string }>(
+        "select value from public.system_settings where key = 'admin_bootstrap_completed_at'"
+      );
+      expect(lockRow.rows[0]?.value).toBeTruthy();
+
+      await expect(
+        execFileAsync(npmCmd, ['run', 'admin:bootstrap'], {
+          cwd: tmpApp,
+          shell: process.platform === 'win32',
+          env: {
+            ...process.env,
+            NODE_ENV: 'production',
+            DATABASE_URL: connectionString,
+            DATABASE_SSL: 'false',
+            MARKETLY_BACKEND: 'auto',
+            ADMIN_EMAIL: 'second.ops@marketly.ng',
+            ADMIN_PASSWORD: adminPass,
+          },
+        })
+      ).rejects.toThrow();
+    } finally {
+      fs.rmSync(tmpApp, { recursive: true, force: true });
+    }
+  }, 30_000);
 });

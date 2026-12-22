@@ -4,6 +4,7 @@ node_modules/
 .env
 .env.local
 .local-data/
+dist-scripts/
 out/
 coverage/
 *.log

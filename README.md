@@ -66,11 +66,8 @@ Sign-in for all accounts (including moderators/admins) happens at `/account` (or
 Because demo seed data is disabled in production (`SEED_DEMO_DATA=false`), run the one-time bootstrap CLI once inside your Coolify container (or against `DATABASE_URL`) using ephemeral `ADMIN_EMAIL` and `ADMIN_PASSWORD` environment variables (password must be at least 12 characters):
 
 ```bash
-# From source checkout:
+# Inside Coolify standalone Docker container or source checkout:
 ADMIN_EMAIL="admin@yourdomain.com" ADMIN_PASSWORD="<strong-password>" npm run admin:bootstrap
-
-# Inside Coolify standalone Docker container:
-ADMIN_EMAIL="admin@yourdomain.com" ADMIN_PASSWORD="<strong-password>" node dist-scripts/bootstrap-admin.cjs
 ```
 
 After the first `ADMIN` account is created, Marketly writes a persistent bootstrap lock (`public.system_settings`) and rejects any further bootstrap runs. Unset `ADMIN_PASSWORD` immediately afterward.
