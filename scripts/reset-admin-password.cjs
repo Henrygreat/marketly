@@ -18,6 +18,29 @@ function hashScryptPassword(password) {
   return `${salt}:${derived}`;
 }
 
+function verifyScryptPassword(password, storedHash) {
+  if (!storedHash || typeof storedHash !== 'string') return false;
+  const parts = storedHash.split(':');
+  if (parts.length !== 2) return false;
+  const [salt, keyHex] = parts;
+  if (!salt || !keyHex) return false;
+  const derived = crypto.scryptSync(password, salt, 64);
+  const keyBuf = Buffer.from(keyHex, 'hex');
+  if (derived.length !== keyBuf.length) return false;
+  return crypto.timingSafeEqual(derived, keyBuf);
+}
+
+function describeDatabaseTarget(connectionString) {
+  try {
+    const parsed = new URL(connectionString);
+    const dbName = parsed.pathname.replace(/^\/+/, '') || 'postgres';
+    const portPart = parsed.port ? `:${parsed.port}` : '';
+    return `${parsed.hostname}${portPart}/${dbName}`;
+  } catch {
+    return 'configured PostgreSQL database';
+  }
+}
+
 function isCompromisedPassword(password) {
   const digest = crypto.createHash('sha256').update(password).digest('hex');
   return COMPROMISED_PASSWORD_SHA256.has(digest);
@@ -37,7 +60,9 @@ function validateResetAdminEnv(env = process.env) {
     throw new Error('CURRENT_ADMIN_EMAIL environment variable must be a valid email address.');
   }
 
-  const newEmail = (env.NEW_ADMIN_EMAIL || '').trim().toLowerCase();
+  const rawNewEmail = (env.NEW_ADMIN_EMAIL || '').trim().toLowerCase();
+  const newEmail =
+    rawNewEmail || (currentEmail !== COMPROMISED_SEEDED_EMAIL ? currentEmail : '');
   if (!newEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(newEmail)) {
     throw new Error('NEW_ADMIN_EMAIL environment variable must be a valid email address.');
   }
@@ -45,9 +70,6 @@ function validateResetAdminEnv(env = process.env) {
     throw new Error(
       'NEW_ADMIN_EMAIL cannot be the compromised admin@marketly.ng address. Supply your genuine administrator email.'
     );
-  }
-  if (newEmail === currentEmail) {
-    throw new Error('NEW_ADMIN_EMAIL must differ from CURRENT_ADMIN_EMAIL.');
   }
 
   const rawPassword = env.NEW_ADMIN_PASSWORD || '';
@@ -239,7 +261,7 @@ async function resetAdminInPostgres(
     const newPasswordHash = hashScryptPassword(input.password);
     const now = new Date().toISOString();
 
-    await client.query(
+    const updRes = await client.query(
       `update public.profiles
        set full_name = $1::text,
            email = $2::text,
@@ -268,7 +290,8 @@ async function resetAdminInPostgres(
            suspension_reason = null,
            last_active_at = $7::timestamptz,
            updated_at = $8::timestamptz
-       where id = $9::text`,
+       where id = $9::text
+       returning id, email, role, is_suspended, password_hash`,
       [
         input.fullName,
         input.newEmail,
@@ -281,6 +304,17 @@ async function resetAdminInPostgres(
         targetId,
       ]
     );
+    const updatedRow = updRes.rows[0];
+    if (
+      updRes.rowCount !== 1 ||
+      !updatedRow ||
+      String(updatedRow.email).toLowerCase() !== input.newEmail ||
+      updatedRow.role !== 'SUPER_ADMIN' ||
+      Boolean(updatedRow.is_suspended) ||
+      !verifyScryptPassword(input.password, updatedRow.password_hash)
+    ) {
+      throw new Error('Post-update credential self-verification failed; rolling back.');
+    }
 
     // 6. Invalidate all existing sessions across all profiles and rotate global session_epoch
     const newSessionEpoch = crypto.randomUUID();
@@ -357,8 +391,44 @@ async function resetAdminInPostgres(
   }
 }
 
+async function promptHiddenPassword(label) {
+  const readline = require('node:readline');
+  return new Promise((resolve) => {
+    const rl = readline.createInterface({
+      input: process.stdin,
+      output: process.stdout,
+      terminal: Boolean(process.stdin.isTTY),
+    });
+    const origWrite = rl._writeToOutput;
+    rl._writeToOutput = function (str) {
+      if (str.startsWith(label)) {
+        rl.output.write(label);
+      } else if (str.includes('\n') || str.includes('\r')) {
+        rl.output.write('\n');
+      } else {
+        rl.output.write('*');
+      }
+    };
+    rl.question(label, (answer) => {
+      rl._writeToOutput = origWrite;
+      rl.close();
+      resolve(answer);
+    });
+  });
+}
+
 async function main() {
-  const input = validateResetAdminEnv(process.env);
+  const wantsPrompt = process.argv.includes('--prompt');
+  let effectiveEnv = process.env;
+  if (wantsPrompt) {
+    const pw1 = await promptHiddenPassword('Enter NEW_ADMIN_PASSWORD (12+ chars): ');
+    const pw2 = await promptHiddenPassword('Confirm NEW_ADMIN_PASSWORD: ');
+    if (pw1 !== pw2) {
+      throw new Error('Password confirmation did not match.');
+    }
+    effectiveEnv = { ...process.env, NEW_ADMIN_PASSWORD: pw1 };
+  }
+  const input = validateResetAdminEnv(effectiveEnv);
   const connectionString = process.env.DATABASE_URL;
 
   if (connectionString && process.env.MARKETLY_BACKEND !== 'local') {
@@ -371,14 +441,15 @@ async function main() {
     });
     try {
       const result = await resetAdminInPostgres(pool, input);
+      const safeTarget = describeDatabaseTarget(connectionString);
       console.log(
-        `Administrator recovered: ${result.previousEmail} -> ${result.newEmail} (id: ${result.adminId}, role: ${result.role}).`
+        `Administrator recovered on PostgreSQL (${safeTarget}): ${result.previousEmail} -> ${result.newEmail} (id: ${result.adminId}, role: ${result.role}).`
       );
       console.log(
         `All existing sessions invalidated cleanly. Security audit event recorded (auditId: ${result.auditLogId}).`
       );
       console.log(
-        'Next: Unset NEW_ADMIN_PASSWORD and rotate MARKETLY_SESSION_SECRET if previously exposed.'
+        'Sign in at /account?next=/admin using your recovered email. Unset NEW_ADMIN_PASSWORD if exported.'
       );
     } finally {
       await pool.end();

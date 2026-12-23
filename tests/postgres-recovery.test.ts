@@ -6,8 +6,11 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { PGlite } from '@electric-sql/pglite';
 import { PGLiteSocketServer } from '@electric-sql/pglite-socket';
+import { NextRequest } from 'next/server';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { GET as adminGet } from '@/app/api/admin/route';
+import { POST as authSessionPost } from '@/app/api/auth/session/route';
 import { bootstrapAdminPostgres, validateBootstrapEnv } from '@/lib/server/admin-bootstrap';
 import { hashPassword, signSessionToken, verifyPassword } from '@/lib/server/auth';
 import {
@@ -646,4 +649,77 @@ describe('Real PostgreSQL Admin Recovery CLI & Transaction Integration', () => {
       fs.rmSync(tmpApp, { recursive: true, force: true });
     }
   }, 30_000);
+
+  it('recovers a bootstrapped SUPER_ADMIN with the same email and special characters, signs in via POST /api/auth/session, and loads /api/admin', async () => {
+    const adminEmail = 'disp.bootstrap@marketly.ng';
+    const initialPw = `BootInit-${crypto.randomBytes(6).toString('hex')}!1`;
+    const rotatedPw = `Rot$Pass!#${crypto.randomBytes(6).toString('hex')}9Z`;
+
+    const bootstrapped = await bootstrapAdminPostgres(
+      pool,
+      validateBootstrapEnv({
+        ADMIN_EMAIL: adminEmail,
+        ADMIN_PASSWORD: initialPw,
+        ADMIN_NAME: 'Bootstrapped Admin',
+      })
+    );
+    expect(bootstrapped.id.startsWith('admin-')).toBe(true);
+
+    // Rotate password in-place keeping the exact same non-compromised email
+    const cliPath = path.join(process.cwd(), 'scripts', 'reset-admin-password.cjs');
+    const { stdout } = await execFileAsync(process.execPath, [cliPath], {
+      env: {
+        ...process.env,
+        DATABASE_URL: connectionString,
+        DATABASE_SSL: 'false',
+        MARKETLY_BACKEND: 'auto',
+        CURRENT_ADMIN_EMAIL: adminEmail,
+        NEW_ADMIN_EMAIL: adminEmail,
+        NEW_ADMIN_PASSWORD: rotatedPw,
+        NEW_ADMIN_NAME: 'Recovered Same-Email Admin',
+      },
+    });
+    expect(stdout).toContain(`-> ${adminEmail}`);
+    expect(stdout).toContain('PostgreSQL (');
+    expect(stdout).not.toContain(rotatedPw);
+    expect(stdout).not.toContain('postgres@');
+
+    // Old password fails with 401
+    const oldLoginRes = await authSessionPost(
+      new NextRequest('http://localhost:3000/api/auth/session', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ mode: 'login', emailOrPhone: adminEmail, password: initialPw }),
+      })
+    );
+    expect(oldLoginRes.status).toBe(401);
+
+    // Recovered password succeeds via actual POST /api/auth/session handler and authenticates GET /api/admin
+    const newLoginRes = await authSessionPost(
+      new NextRequest('http://localhost:3000/api/auth/session', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          mode: 'login',
+          emailOrPhone: adminEmail,
+          password: rotatedPw,
+          issueToken: true,
+        }),
+      })
+    );
+    expect(newLoginRes.status).toBe(200);
+    const loginBody = await newLoginRes.json();
+    expect(loginBody.user.id).toBe(bootstrapped.id);
+    expect(loginBody.user.role).toBe('SUPER_ADMIN');
+    expect(loginBody.accessToken).toBeTruthy();
+
+    const adminRes = await adminGet(
+      new NextRequest('http://localhost:3000/api/admin', {
+        headers: { authorization: `Bearer ${loginBody.accessToken}` },
+      })
+    );
+    expect(adminRes.status).toBe(200);
+    const adminData = await adminRes.json();
+    expect(adminData.actorRole).toBe('SUPER_ADMIN');
+  }, 20_000);
 });
