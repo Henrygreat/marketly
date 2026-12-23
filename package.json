@@ -12,7 +12,7 @@
     "test:watch": "vitest",
     "db:migrate": "tsx scripts/db-migrate.ts",
     "db:seed": "tsx scripts/db-seed.ts",
-    "admin:bootstrap": "tsx scripts/bootstrap-admin.ts",
+    "admin:bootstrap": "node scripts/bootstrap-admin.cjs",
     "admin:reset-password": "node scripts/reset-admin-password.cjs",
     "security:secret-scan": "node scripts/secret-scan.cjs"
   },

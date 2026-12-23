@@ -22,16 +22,28 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-    ports:
-      - '${PORT:-3000}:3000'
+    expose:
+      - '3000'
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -qO- http://127.0.0.1:3000/api/health || exit 1']
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
     environment:
       NODE_ENV: production
+      PORT: 3000
       DATABASE_URL: postgresql://${POSTGRES_USER:-marketly}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/${POSTGRES_DB:-marketly}
       DATABASE_SSL: ${DATABASE_SSL:-false}
       AUTO_MIGRATE: ${AUTO_MIGRATE:-true}
       SEED_DEMO_DATA: "false"
       MARKETLY_SESSION_SECRET: ${MARKETLY_SESSION_SECRET:?MARKETLY_SESSION_SECRET must be set to at least 32 random chars}
       MARKETLY_ENABLE_DEMO_ACCOUNTS: "false"
+      MARKETLY_ENABLE_ABROAD: ${MARKETLY_ENABLE_ABROAD:-true}
+      MARKETLY_BOOST_PAYMENT_PROVIDER: ${MARKETLY_BOOST_PAYMENT_PROVIDER:-}
+      STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
+      STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
+      MARKETLY_PAYMENT_WEBHOOK_SECRET: ${MARKETLY_PAYMENT_WEBHOOK_SECRET:-}
       NEXT_PUBLIC_APP_URL: ${NEXT_PUBLIC_APP_URL:-http://localhost:3000}
       UPLOAD_DIR: /data/uploads
       TERMII_API_KEY: ${TERMII_API_KEY:-}

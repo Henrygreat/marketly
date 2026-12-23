@@ -932,6 +932,7 @@ export const postgresStore = {
     const { rows } = await pool.query(
       `select * from public.profiles
        where lower(email) = lower($1) or ($2::text is not null and phone_e164 = $2)
+       order by (case when lower(email) = lower($1) then 0 else 1 end), (role <> 'USER') desc, updated_at desc
        limit 1`,
       [raw, normalizedPhone]
     );

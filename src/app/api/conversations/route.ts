@@ -20,9 +20,9 @@ const startConversationSchema = z.union([
   }),
 ]);
 
-export async function GET() {
+export async function GET(req: NextRequest) {
   try {
-    const userId = await getCurrentUserId();
+    const userId = await getCurrentUserId(req);
     const conversations = await getStore().listUserConversations(userId);
     return NextResponse.json({ conversations });
   } catch (err) {
@@ -32,7 +32,7 @@ export async function GET() {
 
 export async function POST(req: NextRequest) {
   try {
-    const userId = await getCurrentUserId();
+    const userId = await getCurrentUserId(req);
     const body = await req.json();
     const parsed = startConversationSchema.parse(body);
     const store = getStore();

@@ -21,7 +21,7 @@ const updateProfileSchema = z.object({
 
 export async function PATCH(req: NextRequest) {
   try {
-    const userId = await getCurrentUserId();
+    const userId = await getCurrentUserId(req);
     const body = await req.json();
     const parsed = updateProfileSchema.parse(body);
     const updated = await getStore().updateOwnProfile(userId, parsed);

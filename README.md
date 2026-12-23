@@ -66,11 +66,8 @@ Sign-in for all accounts (including moderators/admins) happens at `/account` (or
 Because demo seed data is disabled in production (`SEED_DEMO_DATA=false`), run the one-time bootstrap CLI once inside your Coolify container (or against `DATABASE_URL`) using ephemeral `ADMIN_EMAIL` and `ADMIN_PASSWORD` environment variables (password must be at least 12 characters):
 
 ```bash
-# From source checkout:
+# Inside Coolify standalone Docker container or source checkout:
 ADMIN_EMAIL="admin@yourdomain.com" ADMIN_PASSWORD="<strong-password>" npm run admin:bootstrap
-
-# Inside Coolify standalone Docker container:
-ADMIN_EMAIL="admin@yourdomain.com" ADMIN_PASSWORD="<strong-password>" node dist-scripts/bootstrap-admin.cjs
 ```
 
 After the first `ADMIN` account is created, Marketly writes a persistent bootstrap lock (`public.system_settings`) and rejects any further bootstrap runs. Unset `ADMIN_PASSWORD` immediately afterward.
@@ -93,6 +90,16 @@ Then unset `NEW_ADMIN_PASSWORD`, rotate `MARKETLY_SESSION_SECRET` (and `MARKETLY
 
 ### Option B: Docker Compose Stack
 Use the included `docker-compose.yml` (`postgres:16-alpine` + `web` + `marketly_pg_data` + `marketly_uploads` volumes).
+
+## Android Mobile App (`apps/mobile`)
+
+The Expo / React Native / TypeScript Android app lives in [`apps/mobile`](apps/mobile) and connects exclusively over HTTPS APIs (`Authorization: Bearer` tokens stored via `expo-secure-store`) to the shared Next.js + PostgreSQL backend:
+
+- **Android Package ID:** `com.marketly.nigeria`
+- **EAS Profiles (`apps/mobile/eas.json`):**
+  - `preview` (Staging APK): points `EXPO_PUBLIC_API_URL` to your staging Coolify backend (`https://staging.marketly.encif.com`)
+  - `production` (Play Store `.aab`): points `EXPO_PUBLIC_API_URL` to your live Coolify backend (`https://marketly.encif.com`)
+- See [`apps/mobile/README.md`](apps/mobile/README.md) for local testing, bundling, and EAS build instructions.
 
 ## Verification Commands
 

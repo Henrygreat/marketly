@@ -22,11 +22,11 @@ const actionSchema = z.discriminatedUnion('action', [
 ]);
 
 export async function GET(
-  _req: NextRequest,
+  req: NextRequest,
   { params }: { params: { id: string } }
 ) {
   try {
-    const userId = await getCurrentUserId();
+    const userId = await getCurrentUserId(req);
     const detail = await getStore().getConversationDetail(userId, params.id);
     return NextResponse.json({ detail });
   } catch (err) {
@@ -39,7 +39,7 @@ export async function POST(
   { params }: { params: { id: string } }
 ) {
   try {
-    const userId = await getCurrentUserId();
+    const userId = await getCurrentUserId(req);
     const body = await req.json();
     const parsed = actionSchema.parse(body);
     const store = getStore();

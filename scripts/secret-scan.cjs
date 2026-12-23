@@ -10,7 +10,7 @@ const COMPROMISED_PASSWORD_SHA256 = new Set([
   'bec44dcb30f9fc14ab95d81721b72d4f84bd8116e68cac57a738c29e1efa7a31',
 ]);
 
-const SKIP_DIRS = new Set(['node_modules', '.next', '.git', '.local-data', 'dist-scripts', 'out']);
+const SKIP_DIRS = new Set(['node_modules', '.next', '.git', '.local-data', 'dist-scripts', 'out', '.expo']);
 const SKIP_FILES = new Set(['package-lock.json']);
 const BINARY_EXT = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg', '.ico', '.woff2']);
 
